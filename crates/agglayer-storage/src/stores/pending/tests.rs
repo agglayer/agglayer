@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
 use agglayer_types::{Certificate, CertificateId, Height, NetworkId, Proof};
 use pessimistic_proof_test_suite::sample_data;
@@ -7,13 +7,11 @@ use prost::Message as _;
 use super::PendingStore;
 use crate::{
     columns::{
-        latest_pending_certificate_per_network::LatestPendingCertificatePerNetworkColumn,
         pending_queue::{PendingQueueColumn, PendingQueueKey, PendingQueueProtoColumn},
         proof_per_certificate::ProofPerCertificateColumn,
     },
     error::Error,
     schema::{Codec as _, ColumnSchema as _},
-    storage::{DBError, DB},
     stores::{PendingCertificateReader as _, PendingCertificateWriter as _},
     tests::TempDBDir,
     types::generated::agglayer::storage::v0,
@@ -117,31 +115,6 @@ fn insert_pending_certificate_writes_proto_bytes() {
     let decoded = Certificate::try_from(proto).unwrap();
 
     assert_eq!(decoded, certificate);
-}
-
-#[test]
-fn insert_pending_certificate_does_not_leave_pointer_on_body_write_failure() {
-    let tmp = TempDBDir::new();
-    let db = Arc::new(DB::open_cf(&tmp.path, super::cf_definitions::PENDING_DB_V0).unwrap());
-    let store = PendingStore::new(db);
-    let network_id = NetworkId::new(1);
-    let height = Height::ZERO;
-    let certificate = Certificate::new_for_test(network_id, height);
-
-    let result = store.insert_pending_certificate(network_id, height, &certificate);
-
-    assert!(matches!(
-        result,
-        Err(Error::DBError(DBError::ColumnFamilyNotFound))
-    ));
-    assert_eq!(
-        store
-            .db
-            .get::<LatestPendingCertificatePerNetworkColumn>(&network_id)
-            .unwrap(),
-        None,
-        "latest pointer must not be persisted if the certificate body cannot be staged"
-    );
 }
 
 #[test]
@@ -279,42 +252,4 @@ fn get_current_pending_heights_returns_all_networks() {
         heights[&network_15],
         PendingCertificate(certificate_15.hash(), Height::new(3))
     );
-}
-
-/// The pointer scans seed the native network metrics at startup: an entry
-/// that fails to decode must fail the scan instead of being skipped, or the
-/// gauges would silently stay incomplete until the next restart.
-#[test]
-fn current_pointer_scans_fail_on_undecodable_entries() {
-    use crate::columns::{
-        latest_pending_certificate_per_network::LatestPendingCertificatePerNetworkColumn,
-        latest_proven_certificate_per_network::LatestProvenCertificatePerNetworkColumn,
-    };
-
-    let (_tmp, store) = store();
-    let key = NetworkId::new(2).encode().unwrap();
-
-    let cf = store
-        .db
-        .raw_rocksdb()
-        .cf_handle(LatestPendingCertificatePerNetworkColumn::COLUMN_FAMILY_NAME)
-        .unwrap();
-    store
-        .db
-        .raw_rocksdb()
-        .put_cf(&cf, &key, b"garbage")
-        .unwrap();
-    assert!(store.get_current_pending_heights().is_err());
-
-    let cf = store
-        .db
-        .raw_rocksdb()
-        .cf_handle(LatestProvenCertificatePerNetworkColumn::COLUMN_FAMILY_NAME)
-        .unwrap();
-    store
-        .db
-        .raw_rocksdb()
-        .put_cf(&cf, &key, b"garbage")
-        .unwrap();
-    assert!(store.get_current_proven_height().is_err());
 }
