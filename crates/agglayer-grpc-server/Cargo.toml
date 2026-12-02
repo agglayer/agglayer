@@ -6,7 +6,8 @@ license.workspace = true
 
 [dependencies]
 agglayer-grpc-types.workspace = true
-tonic = { workspace = true, features = ["codegen", "prost"] }
+tonic = { workspace = true, features = ["codegen"] }
+tonic-prost.workspace = true
 
 [lints]
 workspace = true
