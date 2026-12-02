@@ -46,14 +46,15 @@ pessimistic-proof-core = { path = "crates/pessimistic-proof-core" }
 pessimistic-proof-test-suite = { path = "crates/pessimistic-proof-test-suite" }
 
 # Interop
+# Interop revision with prost 0.14 support for the node's gRPC stack.
 agglayer-errors = "0.18.0"
-agglayer-bincode = "0.18.0"
-agglayer-interop = "0.18.0"
-agglayer-interop-types = "0.18.0"
+agglayer-bincode = { git = "https://github.com/agglayer/interop", rev = "5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3" }
+agglayer-interop = { git = "https://github.com/agglayer/interop", rev = "5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3" }
+agglayer-interop-types = { git = "https://github.com/agglayer/interop", rev = "5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3" }
 agglayer-elf-build = { git = "https://github.com/agglayer/interop", rev = "623e2379b807eb9856e0d629d4c3ce0f98a350b8" }
-agglayer-primitives = "0.18.0"
-agglayer-tries = "0.18.0"
-unified-bridge = "0.18.0"
+agglayer-primitives = { git = "https://github.com/agglayer/interop", rev = "5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3" }
+agglayer-tries = { git = "https://github.com/agglayer/interop", rev = "5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3" }
+unified-bridge = { git = "https://github.com/agglayer/interop", rev = "5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3" }
 
 # Provers
 prover-alloy = { git = "https://github.com/agglayer/provers.git", tag = "v2.3.0-rc.2" }
@@ -114,8 +115,8 @@ mockall = "0.14"
 parking_lot = "0.12.5"
 pbjson = "0.9.0"
 pin-project = "1.1"
-prost = "0.13.5"
-prost-types = { version = "0.13.5" }
+prost = "0.14.3"
+prost-types = "0.14.3"
 prometheus = "0.14.0"
 rand = "0.9.0"
 reqwest = "0.12"
@@ -137,10 +138,10 @@ tokio = { version = "1.50", features = ["full"] }
 tokio-stream = { version = "0.1.18", features = ["sync"] }
 tokio-util = "0.7.18"
 toml = "1.0"
-tonic = { version = "0.13.1", default-features = false }
-tonic-health = "0.13.1"
-tonic-reflection = "0.13.1"
-tonic-types = "0.13.1"
+tonic = { version = "0.14.9", default-features = false }
+tonic-prost = "0.14.9"
+tonic-reflection = "0.14.9"
+tonic-types = "0.14.9"
 tower = "0.4.13"
 tower-http = { version = "0.6.8", features = ["full"] }
 tracing = "0.1.44"
