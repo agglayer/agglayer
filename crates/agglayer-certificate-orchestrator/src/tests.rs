@@ -242,31 +242,15 @@ impl PendingCertificateWriter for DummyPendingStore {
 
         Ok(())
     }
-    fn set_latest_proven_certificate_per_network(
-        &self,
-        _network_id: &NetworkId,
-        _height: &Height,
-        _certificate_id: &CertificateId,
-    ) -> Result<(), agglayer_storage::error::Error> {
-        Ok(())
-    }
-
-    fn set_latest_pending_certificate_per_network(
-        &self,
-        _network_id: &NetworkId,
-        _height: &Height,
-        _certificate_id: &CertificateId,
-    ) -> Result<(), agglayer_storage::error::Error> {
-        Ok(())
-    }
 }
 
 impl StateWriter for DummyPendingStore {
-    fn publish_pending_certificate(
+    fn submit_certificate(
         &self,
+        _pending: &dyn PendingCertificateWriter,
         _certificate: &Certificate,
         _status: &CertificateStatus,
-    ) -> Result<(), agglayer_storage::error::Error> {
+    ) -> eyre::Result<()> {
         Ok(())
     }
 

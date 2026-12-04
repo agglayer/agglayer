@@ -19,16 +19,13 @@ use rocksdb::WriteBatch;
 use tracing::{info, instrument, warn};
 
 use self::LET::LocalExitTreePerNetworkColumn;
-use super::{EpochStoreReader, MetadataReader, MetadataWriter, StateReader, StateWriter};
+use super::{MetadataReader, MetadataWriter, StateReader, StateWriter};
 use crate::{
     backup::BackupClient,
     columns::{
         balance_tree_per_network::BalanceTreePerNetworkColumn,
         certificate_header::CertificateHeaderColumn,
         certificate_per_network::{self, CertificatePerNetworkColumn},
-        latest_settled_certificate_per_network::{
-            LatestSettledCertificatePerNetworkColumn, SettledCertificate,
-        },
         local_exit_tree_per_network as LET,
         metadata::MetadataColumn,
         network_info::NetworkInfoColumn,
@@ -61,23 +58,16 @@ pub struct StateStore {
     backup_client: BackupClient,
     settlement_write_locks: Mutex<HashMap<SettlementJobId, Arc<Mutex<()>>>>,
     network_metrics: NetworkMetrics,
-    submission: parking_lot::Mutex<()>,
 }
 
 impl StateStore {
     /// Open the state database, migrating it if needed.
     ///
-    /// The V3 migration step fills the network info column from the latest
-    /// certificate indexes, which needs the pending database and a read-only
-    /// epoch store. Without them, that step panics on a database holding
-    /// certificates: recording it with an empty column could never be
-    /// repaired. A database created empty, or one already migrated, opens
-    /// fine without them. A failed backfill fails the open and leaves the
-    /// step unrecorded.
-    pub fn init_db(
-        path: &Path,
-        sources: Option<(&DB, &dyn EpochStoreReader)>,
-    ) -> Result<DB, crate::storage::DBOpenError> {
+    /// The V3 step creates the network info column. Earlier releases filled
+    /// it there from the legacy latest-certificate indexes; this one cannot,
+    /// so it refuses a database that holds certificates and never ran that
+    /// step. The V4 step drops the legacy latest-settled index.
+    pub fn init_db(path: &Path) -> Result<DB, crate::storage::DBOpenError> {
         // V0 is the eight-CF schema that pre-dates `disabled_networks_cf`
         // and the settlement family. Legacy production snapshots still
         // have only those CFs; running the current binary against them
@@ -85,40 +75,22 @@ impl StateStore {
         // path. Each `ensure_cfs` call is a recorded migration step, so new
         // catch-up CFs must be added in a new step instead of changing an
         // already-recorded target list.
-        //
-        // The V3 `add_cfs` step drops the network info CF, creates it again,
-        // and backfills it, exactly once: it is recorded only after the whole
-        // backfill is written, and a rerun starts again from an empty column.
-        // The record stores step numbers only, so a step released before this
-        // one lands must go ahead of it; otherwise databases migrated by that
-        // release would skip the backfill and later run it again.
         DB::builder(path, cf_definitions::STATE_DB_V0)?
             .ensure_cfs(cf_definitions::STATE_DB_V1_ADDED_CFS)?
             .ensure_cfs(cf_definitions::STATE_DB_V2_ADDED_CFS)?
             .add_cfs(cf_definitions::STATE_DB_V3_RESET_CFS, |access| {
-                let rows = match sources {
-                    Some((pending, epochs)) => {
-                        Self::network_info_backfill(access.db(), pending, epochs)
-                            .map_err(|error| DBMigrationErrorDetails::Custom(error.into()))?
-                    }
-                    None => {
-                        assert!(
-                            access
-                                .db()
-                                .keys::<CertificateHeaderColumn>()?
-                                .next()
-                                .is_none(),
-                            "the state database holds certificates, so migrating it needs the \
-                             pending and epoch stores to backfill network info"
-                        );
-                        Vec::new()
-                    }
-                };
-                access
-                    .put_all::<NetworkInfoColumn>(rows.iter().map(|(key, value)| (key, value)))?;
-                info!(rows = rows.len(), "Recreated the network info column");
+                // An empty network info column next to certificates would
+                // report every network as having none.
+                if access.keys::<CertificateHeaderColumn>()?.next().is_some() {
+                    return Err(DBMigrationErrorDetails::Custom(eyre::eyre!(
+                        "the state database holds certificates but its network info was never \
+                         backfilled: start it once with agglayer 0.6.4-rc.1, which backfills it, \
+                         then with this release"
+                    )));
+                }
                 Ok(())
             })?
+            .drop_cfs(cf_definitions::STATE_DB_V4_DROPPED_CFS)?
             .finalize(cf_definitions::STATE_DB)
     }
 
@@ -135,32 +107,24 @@ impl StateStore {
             db,
             backup_client,
             settlement_write_locks: Mutex::new(HashMap::new()),
-            submission: Default::default(),
             network_metrics,
         }
     }
 
-    /// Open the state store without the network info backfill sources, like
-    /// [`Self::init_db`] without them.
     pub fn new_with_path(
         path: &Path,
         backup_client: BackupClient,
     ) -> Result<Self, crate::storage::DBOpenError> {
-        Ok(Self::new(
-            Arc::new(Self::init_db(path, None)?),
-            backup_client,
-        ))
+        Ok(Self::new(Arc::new(Self::init_db(path)?), backup_client))
     }
 
-    /// Open the state store without the network info backfill sources, like
-    /// [`Self::init_db`] without them.
     pub fn new_with_path_and_metrics(
         path: &Path,
         backup_client: BackupClient,
         network_metrics: NetworkMetrics,
     ) -> Result<Self, crate::storage::DBOpenError> {
         Ok(Self::new_with_metrics(
-            Arc::new(Self::init_db(path, None)?),
+            Arc::new(Self::init_db(path)?),
             backup_client,
             network_metrics,
         ))
@@ -213,45 +177,85 @@ impl StateStore {
 }
 
 impl StateWriter for StateStore {
-    fn submit_pending_certificate<P: super::PendingCertificateWriter>(
+    fn submit_certificate(
         &self,
-        pending: &P,
-        certificate: &Certificate,
-    ) -> eyre::Result<()> {
-        let _submission = self.submission.lock();
-        super::certificate_updater::submit(pending, self, certificate, &CertificateStatus::Pending)
-    }
-
-    fn publish_pending_certificate(
-        &self,
+        pending: &dyn super::PendingCertificateWriter,
         certificate: &Certificate,
         status: &CertificateStatus,
-    ) -> Result<(), Error> {
+    ) -> eyre::Result<()> {
+        use eyre::WrapErr as _;
+
         let id = certificate.hash();
         let network_id = certificate.network_id;
+        // Held from the checks to the gauge updates: submissions to the
+        // store are serialized, and the gauges follow the committed rows.
         let mut metrics = self.network_metrics.mutation();
-        let stored = self.db.get::<CertificateHeaderColumn>(&id)?;
+
+        let stored = self
+            .db
+            .get::<CertificateHeaderColumn>(&id)
+            .map_err(Error::from)
+            .wrap_err("certificate header")?;
+        if stored
+            .as_ref()
+            .is_some_and(|header| header.status == CertificateStatus::Settled)
+        {
+            return Err(Error::UnprocessedAction(
+                "Cannot change status of a settled certificate".into(),
+            )
+            .into());
+        }
+        // The height the pointer row records, not the one of the header it
+        // names: a pointer whose header is gone must not block the
+        // submission that replaces it.
+        if let Some((_, latest_height)) = self
+            .cached_pending_pointer(network_id)
+            .wrap_err("latest pending pointer")?
+        {
+            if latest_height > certificate.height {
+                return Err(Error::InvalidPendingHeight(
+                    network_id,
+                    certificate.height,
+                    latest_height,
+                )
+                .into());
+            }
+        }
+
+        pending
+            .insert_pending_certificate(network_id, certificate.height, certificate)
+            .wrap_err("certificate body")?;
+
         let created = stored.is_none();
         let mut header =
             stored.unwrap_or_else(|| Self::certificate_header(certificate, status.clone()));
         header.status = status.clone();
-        let mut batch = WriteBatch::default();
-        self.db
-            .multi_insert_batch::<CertificateHeaderColumn>([(&id, &header)], &mut batch)?;
-        if *status == CertificateStatus::Settled {
-            self.db.multi_insert_batch::<CertificatePerNetworkColumn>(
-                [(
-                    &certificate_per_network::Key {
-                        network_id: network_id.to_u32(),
-                        height: certificate.height,
-                    },
-                    &id,
-                )],
-                &mut batch,
-            )?;
-        }
-        self.stage_pending_certificate_pointer(network_id, certificate.height, id, &mut batch)?;
-        self.db.write_batch(batch)?;
+        (|| {
+            let mut batch = WriteBatch::default();
+            self.db
+                .multi_insert_batch::<CertificateHeaderColumn>([(&id, &header)], &mut batch)?;
+            if *status == CertificateStatus::Settled {
+                self.db.multi_insert_batch::<CertificatePerNetworkColumn>(
+                    [(
+                        &certificate_per_network::Key {
+                            network_id: network_id.to_u32(),
+                            height: certificate.height,
+                        },
+                        &id,
+                    )],
+                    &mut batch,
+                )?;
+            }
+            self.stage_pending_certificate_pointer(network_id, certificate.height, id, &mut batch)?;
+            Ok::<_, Error>(self.db.write_batch(batch)?)
+        })()
+        .wrap_err("state pending cache")?;
+
+        metrics.pending_written(
+            network_id,
+            id,
+            NetworkMetrics::prometheus_height(certificate.height),
+        );
         metrics.header_written(network_id, id, &header.status);
         if created
             || matches!(
@@ -270,9 +274,23 @@ impl StateWriter for StateStore {
         height: Height,
         certificate_id: CertificateId,
     ) -> Result<(), Error> {
+        let mut metrics = self.network_metrics.mutation();
+        let header = self.db.get::<CertificateHeaderColumn>(&certificate_id)?;
         let mut batch = WriteBatch::default();
         self.stage_pending_certificate_pointer(network_id, height, certificate_id, &mut batch)?;
-        Ok(self.db.write_batch(batch)?)
+        self.db.write_batch(batch)?;
+
+        metrics.pending_written(
+            network_id,
+            certificate_id,
+            NetworkMetrics::prometheus_height(height),
+        );
+        // The error series follows the status of the certificate now
+        // pointed at. Without a header there is no status to export yet.
+        if let Some(header) = header {
+            metrics.header_written(network_id, certificate_id, &header.status);
+        }
+        Ok(())
     }
 
     fn set_latest_proven_certificate_pointer(
@@ -283,6 +301,8 @@ impl StateWriter for StateStore {
         use crate::types::network_info::v0::{
             network_info_value::Value, LatestProvenCertificateInfo,
         };
+        let mut metrics = self.network_metrics.mutation();
+        let header = self.db.get::<CertificateHeaderColumn>(&certificate_id)?;
         let mut batch = WriteBatch::default();
         self.stage_network_info(
             network_id,
@@ -291,7 +311,18 @@ impl StateWriter for StateStore {
             }),
             &mut batch,
         )?;
-        Ok(self.db.write_batch(batch)?)
+        self.db.write_batch(batch)?;
+
+        // The row holds no height: like the readers, the gauge takes it from
+        // the header.
+        if let Some(header) = header {
+            metrics.height_written(
+                network_id,
+                NetworkStage::Proven,
+                NetworkMetrics::prometheus_height(header.height),
+            );
+        }
+        Ok(())
     }
 
     fn disable_network(
@@ -503,18 +534,6 @@ impl StateWriter for StateStore {
         let mut metrics = self.network_metrics.mutation();
 
         let mut batch = WriteBatch::default();
-
-        let cursor = SettledCertificate(
-            settlement.certificate_id,
-            settlement.height,
-            settlement.epoch_number,
-            settlement.certificate_index,
-        );
-        self.db
-            .multi_insert_batch::<LatestSettledCertificatePerNetworkColumn>(
-                [(network_id, &cursor)],
-                &mut batch,
-            )?;
 
         // The type follows settlement: the first settled certificate of a new
         // type switches it.
@@ -876,22 +895,6 @@ impl StateReader for StateStore {
             .db
             .get::<crate::columns::disabled_networks::DisabledNetworksColumn>(network_id)
             .map(|v| v.is_some())?)
-    }
-}
-
-/// Reads of the legacy latest-settled index, dual-written for operational
-/// comparison until it is dropped. The network info column is the runtime
-/// source of the settled pointer.
-#[cfg(any(test, feature = "testutils"))]
-impl StateStore {
-    pub fn get_latest_settled_certificate_per_network(
-        &self,
-        network_id: &NetworkId,
-    ) -> Result<Option<(NetworkId, SettledCertificate)>, Error> {
-        Ok(self
-            .db
-            .get::<LatestSettledCertificatePerNetworkColumn>(network_id)
-            .map(|v| v.map(|v| (*network_id, v)))?)
     }
 }
 

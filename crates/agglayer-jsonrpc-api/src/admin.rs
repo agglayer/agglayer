@@ -2,13 +2,10 @@ use std::sync::Arc;
 
 use agglayer_config::Config;
 use agglayer_settlement_service::SettlementService;
-use agglayer_storage::{
-    stores::{
-        async_api::{AsyncPendingCertificateWriterExt, AsyncStateReaderExt, AsyncStateWriterExt},
-        certificate_updater, DebugReader, DebugWriter, NetworkInfoReader, PendingCertificateReader,
-        PendingCertificateWriter, SettlementReader, SettlementWriter, StateReader, StateWriter,
-    },
-    NetworkMetrics,
+use agglayer_storage::stores::{
+    async_api::{AsyncPendingCertificateWriterExt, AsyncStateReaderExt, AsyncStateWriterExt},
+    DebugReader, DebugWriter, NetworkInfoReader, PendingCertificateReader,
+    PendingCertificateWriter, SettlementReader, SettlementWriter, StateReader, StateWriter,
 };
 use agglayer_tries::smt::SmtPath;
 use agglayer_types::{
@@ -436,7 +433,6 @@ pub struct AdminAgglayerImpl<PendingStore, StateStore, DebugStore, L1Provider> {
     debug_store: Arc<DebugStore>,
     config: Arc<Config>,
     settlement_service: SettlementService<L1Provider, StateStore>,
-    network_metrics: NetworkMetrics,
 }
 
 impl<PendingStore, StateStore, DebugStore, L1Provider>
@@ -450,7 +446,6 @@ impl<PendingStore, StateStore, DebugStore, L1Provider>
         debug_store: Arc<DebugStore>,
         config: Arc<Config>,
         settlement_service: SettlementService<L1Provider, StateStore>,
-        network_metrics: NetworkMetrics,
     ) -> Self {
         Self {
             certificate_sender,
@@ -459,7 +454,6 @@ impl<PendingStore, StateStore, DebugStore, L1Provider>
             debug_store,
             config,
             settlement_service,
-            network_metrics,
         }
     }
 }
@@ -731,13 +725,9 @@ where
         let pending_store = self.pending_store.clone();
         let state = self.state.clone();
         spawn_blocking_in_current_span(move || {
-            certificate_updater::submit(
-                pending_store.as_ref(),
-                state.as_ref(),
-                &certificate,
-                &status,
-            )
-            .map_err(Error::from_certificate_update)
+            state
+                .submit_certificate(pending_store.as_ref(), &certificate, &status)
+                .map_err(Error::from_certificate_update)
         })
         .await
         .expect("admin force-push task panicked")
@@ -911,34 +901,17 @@ where
             "(ADMIN) Setting latest pending certificate: {}",
             certificate_id
         );
-        let pending_store = self.pending_store.clone();
         let state = self.state.clone();
-        let network_metrics = self.network_metrics.clone();
         spawn_blocking_in_current_span(move || {
             let certificate = get_pointer_header(state.as_ref(), certificate_id)?;
 
-            certificate_updater::set_pending(
-                pending_store.as_ref(),
-                state.as_ref(),
-                certificate.network_id,
-                certificate.height,
-                certificate.certificate_id,
-            )
-            .map_err(Error::from_certificate_update)?;
-            // The override is written: a metric that could not be refreshed
-            // does not make it a failed call.
-            if let Err(error) = network_metrics.reconcile_pending_error(
-                state.as_ref(),
-                certificate.network_id,
-                certificate.certificate_id,
-            ) {
-                warn!(
-                    ?error,
-                    "Latest pending certificate set, but its error metric was not refreshed"
-                );
-            }
-
-            Ok(())
+            state
+                .set_latest_pending_certificate_pointer(
+                    certificate.network_id,
+                    certificate.height,
+                    certificate.certificate_id,
+                )
+                .map_err(|error| Error::from_certificate_update(error.into()))
         })
         .await
         .expect("admin latest-pending update task panicked")
@@ -950,19 +923,16 @@ where
             "(ADMIN) Setting latest proven certificate: {}",
             certificate_id
         );
-        let pending_store = self.pending_store.clone();
         let state = self.state.clone();
         spawn_blocking_in_current_span(move || {
             let certificate = get_pointer_header(state.as_ref(), certificate_id)?;
 
-            certificate_updater::set_proven(
-                pending_store.as_ref(),
-                state.as_ref(),
-                certificate.network_id,
-                certificate.height,
-                certificate.certificate_id,
-            )
-            .map_err(Error::from_certificate_update)
+            state
+                .set_latest_proven_certificate_pointer(
+                    certificate.network_id,
+                    certificate.certificate_id,
+                )
+                .map_err(|error| Error::from_certificate_update(error.into()))
         })
         .await
         .expect("admin latest-proven update task panicked")
