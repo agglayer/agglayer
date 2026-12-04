@@ -85,12 +85,6 @@ pub enum Error {
     #[error("Inconsistent state for network: {network_id}")]
     InconsistentState { network_id: NetworkId },
 
-    #[error("Cannot backfill the network info of network {network_id}: {reason}")]
-    NetworkInfoBackfill {
-        network_id: NetworkId,
-        reason: String,
-    },
-
     #[error(
         "Inconsistent network info for network {network_id}: the latest {kind} certificate \
          {certificate_id} has no header"

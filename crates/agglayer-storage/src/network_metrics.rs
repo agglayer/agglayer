@@ -7,10 +7,7 @@ use parking_lot::{Mutex, MutexGuard};
 use prometheus::{IntGaugeVec, Opts, Registry};
 use tracing::warn;
 
-use crate::{
-    error::Error,
-    stores::{CertificateStages, NetworkInfoReader},
-};
+use crate::{error::Error, stores::NetworkInfoReader};
 
 #[cfg(test)]
 mod tests;
@@ -33,8 +30,8 @@ const NETWORK_ID_LABEL: &str = "network_id";
 const STAGE_LABEL: &str = "stage";
 const OTEL_SCOPE_NAME_LABEL: &str = "otel_scope_name";
 
-/// Native collectors and mutation coordination shared by the pending and state
-/// stores.
+/// Native collectors and the mutation lock of the state store, which owns
+/// every pointer the gauges mirror.
 #[derive(Clone)]
 pub struct NetworkMetrics {
     inner: Arc<Inner>,
@@ -169,39 +166,6 @@ impl NetworkMetrics {
                 );
             }
         }
-
-        Ok(())
-    }
-
-    /// Refresh the error series after a direct admin latest-pending write.
-    ///
-    /// The cached pending pointer and its header are reread while holding the
-    /// same mutation mutex used by both concrete stores. A newer pointer wins
-    /// and is left untouched. Only the pending stage is resolved, so another
-    /// stage's pointer without a header cannot fail the refresh.
-    pub fn reconcile_pending_error<S: NetworkInfoReader>(
-        &self,
-        state: &S,
-        network_id: NetworkId,
-        expected_certificate_id: CertificateId,
-    ) -> Result<(), Error> {
-        let mut metrics = self.mutation();
-        let Some(header) = state
-            .get_latest_certificate_headers(network_id, CertificateStages::PENDING)?
-            .pending
-        else {
-            return Ok(());
-        };
-        if header.certificate_id != expected_certificate_id {
-            return Ok(());
-        }
-
-        metrics.pending_written(
-            network_id,
-            header.certificate_id,
-            Self::prometheus_height(header.height),
-        );
-        metrics.header_written(network_id, header.certificate_id, &header.status);
 
         Ok(())
     }

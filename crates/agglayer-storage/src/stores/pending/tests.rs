@@ -192,64 +192,116 @@ fn multi_get_proof_reports_unreadable_pending_proofs() {
     assert!(matches!(err, Error::UnreadableProof { id, .. } if id == invalid_id));
 }
 
+const LEGACY_POINTER_INDEXES: [&str; 2] = [
+    "latest_pending_certificate_per_network_cf",
+    "latest_proven_certificate_per_network_cf",
+];
+
+fn column_families(path: &std::path::Path) -> Vec<String> {
+    rocksdb::DB::list_cf(&rocksdb::Options::default(), path).unwrap()
+}
+
+fn assert_no_legacy_pointer_indexes(path: &std::path::Path) {
+    let column_families = column_families(path);
+    for index in LEGACY_POINTER_INDEXES {
+        assert!(
+            !column_families.iter().any(|name| name == index),
+            "{index} is still there: {column_families:?}"
+        );
+    }
+}
+
+/// A pending database written before the legacy indexes were dropped: one
+/// certificate with its body, its proof, and both legacy pointers.
+fn seed_before_legacy_index_removal(path: &std::path::Path) -> Certificate {
+    let certificate = Certificate::new_for_test(NetworkId::new(1), Height::new(3));
+    let (network_id, height, id) = (
+        certificate.network_id,
+        certificate.height,
+        certificate.hash(),
+    );
+    let db = crate::tests::init_pending_db_before_legacy_index_removal(path).unwrap();
+    for index in LEGACY_POINTER_INDEXES {
+        let raw = db.raw_rocksdb();
+        raw.put_cf(&raw.cf_handle(index).unwrap(), b"network", b"pointer")
+            .unwrap();
+    }
+    db.put::<PendingQueueProtoColumn>(&PendingQueueKey(network_id, height), &certificate)
+        .unwrap();
+    db.put::<ProofPerCertificateColumn>(&id, &Proof::dummy())
+        .unwrap();
+
+    certificate
+}
+
+fn assert_body_and_proof_survive(path: &std::path::Path, certificate: &Certificate) {
+    let store = PendingStore::new_with_path(path).unwrap();
+    assert_eq!(
+        store
+            .get_certificate(certificate.network_id, certificate.height)
+            .unwrap()
+            .as_ref(),
+        Some(certificate)
+    );
+    assert!(store.get_proof(certificate.hash()).unwrap().is_some());
+}
+
 #[test]
-fn get_current_pending_heights_returns_all_networks() {
-    use std::collections::BTreeMap;
+fn fresh_database_has_no_legacy_pointer_indexes() {
+    let tmp = TempDBDir::new();
 
-    use crate::columns::latest_pending_certificate_per_network::PendingCertificate;
+    drop(PendingStore::init_db(&tmp.path).unwrap());
 
-    let (_tmp, store) = store();
+    assert_no_legacy_pointer_indexes(&tmp.path);
+    // A second open finds the removal recorded.
+    drop(PendingStore::init_db(&tmp.path).unwrap());
+}
 
-    assert_eq!(store.get_current_pending_heights().unwrap(), vec![]);
+/// A database that still has the indexes loses them, pointers included,
+/// and keeps its certificate bodies and proofs.
+#[test]
+fn open_drops_the_legacy_pointer_indexes() {
+    let tmp = TempDBDir::new();
+    let certificate = seed_before_legacy_index_removal(&tmp.path);
 
-    let network_1 = NetworkId::new(1);
-    let network_15 = NetworkId::new(15);
-    let certificate_1 = Certificate::new_for_test(network_1, Height::ZERO);
-    let certificate_15 = Certificate::new_for_test(network_15, Height::new(3));
+    drop(PendingStore::init_db(&tmp.path).unwrap());
 
-    store
-        .insert_pending_certificate(network_1, Height::ZERO, &certificate_1)
-        .unwrap();
-    store
-        .insert_pending_certificate(network_15, Height::new(3), &certificate_15)
-        .unwrap();
+    assert_no_legacy_pointer_indexes(&tmp.path);
+    assert_body_and_proof_survive(&tmp.path, &certificate);
+}
 
-    let heights: BTreeMap<_, _> = store
-        .get_current_pending_heights()
-        .unwrap()
-        .into_iter()
-        .collect();
+/// A drop interrupted after its first column family leaves the step
+/// unrecorded: the next open finishes it without recreating anything.
+#[test]
+fn interrupted_drop_completes_on_restart() {
+    let tmp = TempDBDir::new();
+    let certificate = seed_before_legacy_index_removal(&tmp.path);
+    {
+        let options = rocksdb::Options::default();
+        rocksdb::DB::open_cf(&options, &tmp.path, column_families(&tmp.path))
+            .unwrap()
+            .drop_cf(LEGACY_POINTER_INDEXES[1])
+            .unwrap();
+    }
 
-    assert_eq!(heights.len(), 2);
-    assert_eq!(
-        heights[&network_1],
-        PendingCertificate(certificate_1.hash(), Height::ZERO)
-    );
-    assert_eq!(
-        heights[&network_15],
-        PendingCertificate(certificate_15.hash(), Height::new(3))
-    );
+    drop(PendingStore::init_db(&tmp.path).unwrap());
 
-    // Inserting a newer pending certificate for the same network overwrites
-    // the latest pointer instead of adding a new entry.
-    let certificate_1_next = Certificate::new_for_test(network_1, Height::new(1));
-    store
-        .insert_pending_certificate(network_1, Height::new(1), &certificate_1_next)
-        .unwrap();
+    assert_no_legacy_pointer_indexes(&tmp.path);
+    assert_body_and_proof_survive(&tmp.path, &certificate);
+}
 
-    let heights: BTreeMap<_, _> = store
-        .get_current_pending_heights()
-        .unwrap()
-        .into_iter()
-        .collect();
+/// Rolling the binary back after the drop is refused rather than run on a
+/// database without its indexes.
+#[test]
+fn build_before_the_removal_refuses_a_migrated_database() {
+    let tmp = TempDBDir::new();
+    drop(PendingStore::init_db(&tmp.path).unwrap());
 
-    assert_eq!(heights.len(), 2);
-    assert_eq!(
-        heights[&network_1],
-        PendingCertificate(certificate_1_next.hash(), Height::new(1))
-    );
-    assert_eq!(
-        heights[&network_15],
-        PendingCertificate(certificate_15.hash(), Height::new(3))
-    );
+    assert!(matches!(
+        crate::tests::init_pending_db_before_legacy_index_removal(&tmp.path),
+        Err(crate::storage::DBOpenError::FewerStepsDeclared {
+            declared: 2,
+            recorded: 3,
+        })
+    ));
 }

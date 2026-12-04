@@ -23,6 +23,14 @@ impl ColumnDescriptor {
         }
     }
 
+    /// A column family this binary only drops, so it has no schema.
+    pub const fn dropped(name: &'static str) -> Self {
+        Self {
+            name,
+            options: &ColumnOptions::DEFAULT,
+        }
+    }
+
     pub const fn name(&self) -> &'static str {
         self.name
     }
