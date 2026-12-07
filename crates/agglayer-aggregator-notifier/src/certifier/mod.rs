@@ -264,10 +264,10 @@ where
 
         // SP1 native execution which includes the aggchain proof stark
         // verification
-        let (pv_sp1_execute, _report) = {
+        let (pv_sp1_execute, public_values) = {
             // Do not verify the deferred proof if we are in mock mode
             let deferred_proof_verification = !self.config.mock_verifier;
-            let (pv, report) = sp1_blocking(AssertUnwindSafe({
+            let (pv, _report) = sp1_blocking(AssertUnwindSafe({
                 let verifier = self.verifier.clone();
                 let stdin = stdin.clone();
                 move || {
@@ -285,7 +285,7 @@ where
                 .deserialize(pv.as_slice())
                 .map_err(|source| CertificationError::Deserialize { source })?;
 
-            (pv_sp1_execute, report)
+            (pv_sp1_execute, pv)
         };
 
         if pv_sp1_execute != pv_native {
@@ -338,7 +338,10 @@ where
                 }
             })?;
 
-        let proof = Proof::SP1(prover_response.proof);
+        let proof = Proof::SP1(SP1ProofWithPublicValues {
+            public_values,
+            ..prover_response.proof
+        });
         debug!("Proof successfully generated!");
 
         let Proof::SP1(ref proof_to_verify) = proof;
