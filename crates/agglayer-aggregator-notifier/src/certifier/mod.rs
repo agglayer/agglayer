@@ -338,6 +338,25 @@ where
                 }
             })?;
 
+        // The proof must commit to the same public values as the local
+        // execution.
+        let pv_prover: PessimisticProofOutput = PessimisticProofOutput::bincode_codec()
+            .deserialize(prover_response.proof.public_values.as_slice())
+            .map_err(|source| CertificationError::Deserialize { source })?;
+        if pv_prover != pv_sp1_execute {
+            error!(
+                %height,
+                expected = ?pv_sp1_execute,
+                got = ?pv_prover,
+                "Public values of the proof from the prover differ from local execution"
+            );
+            return Err(CertificationError::MismatchProverPublicValues {
+                expected: Box::new(pv_sp1_execute),
+                got: Box::new(pv_prover),
+            });
+        }
+        debug!("Public values of the proof match local execution");
+
         let proof = Proof::SP1(prover_response.proof);
         debug!("Proof successfully generated!");
 

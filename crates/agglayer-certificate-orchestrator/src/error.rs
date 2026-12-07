@@ -59,6 +59,17 @@ pub enum CertificationError {
         sp1_zkvm_execution: Box<PessimisticProofOutput>,
     },
 
+    /// The public values of the proof from the prover differ from the ones of
+    /// the local execution.
+    #[error(
+        "Mismatch on the PP public values between local execution and the proof from the prover. \
+         expected: {expected:?}. got: {got:?}"
+    )]
+    MismatchProverPublicValues {
+        expected: Box<PessimisticProofOutput>,
+        got: Box<PessimisticProofOutput>,
+    },
+
     #[error("Type error: {source}")]
     Types { source: agglayer_types::Error },
 
