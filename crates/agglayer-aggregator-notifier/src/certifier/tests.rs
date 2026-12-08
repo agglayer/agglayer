@@ -4,8 +4,12 @@ use agglayer_certificate_orchestrator::{CertificationError, Certifier};
 use agglayer_config::Config;
 use agglayer_contracts::L1RpcError;
 use agglayer_primitives::vkey_hash::VKeyHash;
+use agglayer_sp1::ProofMode;
 use agglayer_storage::tests::{mocks::MockPendingStore, TempDBDir};
-use agglayer_types::{Address, Height, LocalNetworkStateData, NetworkId, SettlementTxHash};
+use agglayer_types::{
+    Address, CertificateStatusError, Digest, Height, LocalNetworkStateData, NetworkId, Proof,
+    SettlementTxHash,
+};
 use alloy::{
     network::Ethereum,
     primitives::{Bytes, TxHash},
@@ -13,8 +17,8 @@ use alloy::{
 };
 use fail::FailScenario;
 use mockall::predicate::{always, eq};
-use pessimistic_proof::PessimisticProofOutput;
-use pessimistic_proof_test_suite::forest::Forest;
+use pessimistic_proof::{error::ProofVerificationError, PessimisticProofOutput};
+use pessimistic_proof_test_suite::{forest::Forest, settlement_proof_with_root};
 use prover_config::{MockProverConfig, ProverType};
 use prover_executor::sp1_blocking;
 use serial_test::serial;
@@ -23,7 +27,7 @@ use sp1_sdk::{
     Elf, ProvingKey, SP1ProofMode, SP1ProofWithPublicValues, SP1PublicValues, SP1VerificationError,
     SP1_CIRCUIT_VERSION,
 };
-use tower::{buffer::Buffer, util::BoxCloneService, ServiceExt as _};
+use tower::buffer::Buffer;
 
 use crate::{CertifierClient, ProverRouter, ELF};
 
@@ -256,113 +260,42 @@ async fn prover_timeout() {
     scenario.teardown();
 }
 
-/// The prover returns a valid proof with other public values than the local
-/// execution: certification fails and the proof is not stored.
-#[rstest::rstest]
-#[test_log::test(tokio::test)]
-#[serial]
-async fn prover_public_values_mismatch() {
-    let scenario = FailScenario::setup();
-    let base_path = TempDBDir::new();
-    let config = Config::new(&base_path.path);
+#[test]
+fn check_proof_matches_local_execution() {
+    let check = CertifierClient::<MockPendingStore, MockL1Rpc>::check_proof_matches_local_execution;
+    let Proof::SP1(proof) = settlement_proof_with_root(Digest::ZERO);
+    let local_execution: PessimisticProofOutput = PessimisticProofOutput::bincode_codec()
+        .deserialize(proof.public_values.as_slice())
+        .unwrap();
 
-    let mut pending_store = MockPendingStore::new();
-    let mut l1_rpc = MockL1Rpc::new();
+    check(&proof, ProofMode::Plonk, local_execution.clone()).unwrap();
 
-    let (vkey, prover) = prover_executor::Executor::create_prover(
-        ProverType::MockProver(MockProverConfig::default()),
-        ELF,
-    )
-    .await
-    .unwrap();
+    let mut other = local_execution.clone();
+    other.origin_network = NetworkId::new(2);
+    let error = check(&proof, ProofMode::Plonk, other).unwrap_err();
+    assert!(matches!(
+        error,
+        CertificationError::MismatchProverPublicValues { .. }
+    ));
+    assert_eq!(
+        CertificateStatusError::from(error),
+        CertificateStatusError::ProofVerificationFailed(
+            ProofVerificationError::InvalidPublicValues
+        )
+    );
 
-    // Rebuild the mock proof with another new pessimistic root, so that the
-    // proof itself is still valid.
-    let other_root = agglayer_types::Digest([0xAB; 32]);
-    let prover = BoxCloneService::new(prover.map_response(move |response| {
-        let mut output: PessimisticProofOutput = PessimisticProofOutput::bincode_codec()
-            .deserialize(response.proof.public_values.as_slice())
-            .unwrap();
-        output.new_pessimistic_root = other_root;
-        let public_values = PessimisticProofOutput::bincode_codec()
-            .serialize(&output)
-            .unwrap();
-        prover_executor::Response {
-            proof: SP1ProofWithPublicValues::create_mock_proof(
-                &vkey,
-                SP1PublicValues::from(public_values.as_slice()),
-                SP1ProofMode::Plonk,
-                SP1_CIRCUIT_VERSION,
-            ),
+    let error = check(&proof, ProofMode::Groth16, local_execution).unwrap_err();
+    assert!(matches!(
+        error,
+        CertificationError::UnexpectedProofMode {
+            expected: ProofMode::Groth16,
+            got: ProofMode::Plonk,
         }
-    }));
-    let buffer = Buffer::new(prover, config.prover_buffer_size);
-
-    let local_state = LocalNetworkStateData::default();
-    let network = NetworkId::new(1);
-    let height = Height::ZERO;
-
-    let state = Forest::new(vec![]);
-    let certificate = state.clone().apply_events(&[], &[]);
-    let signer = state.get_signer();
-
-    pending_store
-        .expect_get_certificate()
-        .once()
-        .with(eq(network), eq(height))
-        .return_once(|_, _| Ok(Some(certificate)));
-
-    pending_store.expect_insert_generated_proof().never();
-
-    l1_rpc
-        .expect_get_trusted_sequencer_address()
-        .once()
-        .returning(move |_, _| Ok(signer));
-
-    l1_rpc
-        .expect_get_rollup_contract_address()
-        .once()
-        .returning(|_| Ok(Address::ZERO));
-
-    l1_rpc
-        .expect_default_l1_info_tree_entry()
-        .once()
-        .returning(|| (0u32, [1u8; 32]));
-
-    l1_rpc
-        .expect_get_prev_pessimistic_root()
-        .once()
-        .returning(|_, _| Ok([0u8; 32]));
-
-    fail::cfg(
-        "notifier::certifier::certify::before_verifying_proof",
-        "return()",
-    )
-    .unwrap();
-
-    let certifier = CertifierClient::try_new(
-        Arc::new(pending_store),
-        Arc::new(l1_rpc),
-        Arc::new(config),
-        ProverRouter::from_default(buffer),
-    )
-    .await
-    .unwrap();
-
-    let error = certifier
-        .certify(local_state, network, height)
-        .await
-        .unwrap_err();
-
-    match error {
-        CertificationError::MismatchProverPublicValues { expected, got } => {
-            assert_eq!(got.new_pessimistic_root, other_root);
-            assert_ne!(expected.new_pessimistic_root, other_root);
-        }
-        other => panic!("unexpected error: {other:?}"),
-    }
-
-    scenario.teardown();
+    ));
+    assert!(matches!(
+        CertificateStatusError::from(error),
+        CertificateStatusError::CertificationError(_)
+    ));
 }
 
 mockall::mock! {

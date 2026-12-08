@@ -133,6 +133,7 @@ dependencies = [
  "agglayer-contracts",
  "agglayer-errors",
  "agglayer-settlement-service",
+ "agglayer-sp1",
  "agglayer-storage",
  "agglayer-telemetry 0.1.0",
  "agglayer-test-suite",
