@@ -15,7 +15,7 @@ use alloy::{
     network::EthereumWallet,
     node_bindings::Anvil,
     primitives::{Signature, TxKind, U64},
-    providers::{mock::Asserter, ProviderBuilder},
+    providers::{ext::AnvilApi, mock::Asserter, ProviderBuilder},
     rpc::{client::RpcClient, json_rpc::RequestPacket, types::TransactionRequest},
     signers::local::PrivateKeySigner,
     transports::{mock::MockTransport, TransportError, TransportErrorKind, TransportFut},
@@ -1647,16 +1647,18 @@ fn hydrate_settlement_attempts_rejects_result_without_attempt() {
 
 #[tokio::test]
 async fn wait_for_any_nonce_on_l1_returns_when_a_pending_nonce_is_included() {
-    let anvil = Anvil::new().spawn();
+    // Mine explicitly: with automine, anvil drops a mined tx from its pool
+    // after the receipt is visible, and the sender+nonce lookup still sees
+    // it as pending in between. `anvil_mine` prunes the pool before it
+    // returns.
+    let anvil = Anvil::new().arg("--no-mining").spawn();
     let sender = anvil.addresses()[0];
     let provider = build_provider(&anvil);
-    provider
+    let _ = provider
         .send_transaction(TransactionRequest::default().to(anvil.addresses()[1]))
         .await
-        .expect("send transaction")
-        .get_receipt()
-        .await
-        .expect("get receipt");
+        .expect("send transaction");
+    provider.anvil_mine(Some(1), None).await.expect("mine");
 
     // The zero address sorts first and is never mined, so the wait must skip it
     // and still resolve on the mined (sender, Nonce(0)).
@@ -2454,7 +2456,7 @@ async fn build_next_attempt_with_nonce_bumps_fees_over_previous_attempt() {
 
 #[tokio::test]
 async fn build_next_attempt_with_nonce_at_ceiling_waits_until_nonce_is_free() {
-    use alloy::{consensus::Transaction as _, providers::ext::AnvilApi as _};
+    use alloy::consensus::Transaction as _;
 
     // No auto-mining: the sent tx stays pending in the mempool.
     let anvil = Anvil::new().arg("--no-mining").spawn();

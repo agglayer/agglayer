@@ -7,7 +7,7 @@ use std::{
 use agglayer_types::EpochNumber;
 use alloy::{
     node_bindings::Anvil,
-    providers::{Provider, ProviderBuilder, WsConnect},
+    providers::{ext::AnvilApi, Provider, ProviderBuilder, WsConnect},
     rpc::client::ClientBuilder,
 };
 use fail::FailScenario;
@@ -171,22 +171,25 @@ async fn test_block_clock_starting_with_genesis() {
 #[timeout(Duration::from_secs(13))]
 #[test_log::test(tokio::test)]
 async fn test_block_clock_starting_with_genesis_already_passed() {
-    let anvil = Anvil::new().block_time(1u64).spawn();
-
-    tokio::time::sleep(Duration::from_secs(10)).await;
+    let anvil = Anvil::new().spawn();
     let ws = WsConnect::new(anvil.ws_endpoint());
+    let l1 = ProviderBuilder::new().connect_ws(ws.clone()).await.unwrap();
+
+    l1.anvil_mine(Some(10), None).await.unwrap();
     let clock = BlockClock::default_for_test(ws, 0, 3).await;
 
     let token = CancellationToken::new();
     let clock_ref = clock.spawn(token).await.unwrap();
+    assert_eq!(clock_ref.current_block_height(), 10);
 
     let mut recv = clock_ref.subscribe().unwrap();
+    l1.anvil_mine(Some(2), None).await.unwrap();
     assert_eq!(
         recv.recv().await,
         Ok(Event::EpochEnded(EpochNumber::new(3)))
     );
     assert_eq!(clock_ref.current_epoch(), EpochNumber::new(4));
-    assert!(clock_ref.current_block_height() >= 10);
+    assert_eq!(clock_ref.current_block_height(), 12);
 }
 
 #[tokio::test]

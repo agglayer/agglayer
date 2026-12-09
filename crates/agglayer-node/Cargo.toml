@@ -69,7 +69,6 @@ serde_json.workspace = true
 test-log.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }
 
-agglayer-jsonrpc-api = { workspace = true, features = ["testutils"] }
 agglayer-config = { workspace = true, features = ["testutils"] }
 agglayer-storage = { workspace = true, features = ["testutils"] }
 agglayer-types = { workspace = true, features = ["testutils"] }

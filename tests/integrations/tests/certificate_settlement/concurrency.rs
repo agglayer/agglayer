@@ -46,9 +46,9 @@ async fn schedule_two_certs(#[case] mut state: Forest) {
         .await
         .unwrap();
 
-    let result = wait_for_settlement_or_error!(client, certificate_two_id).await;
+    let response_two = wait_for_settlement_or_error!(client, certificate_two_id).await;
 
-    assert!(matches!(result.status, CertificateStatus::Settled));
+    assert!(matches!(response_two.status, CertificateStatus::Settled));
 
     let response_one: CertificateHeader = client
         .request(
@@ -59,20 +59,17 @@ async fn schedule_two_certs(#[case] mut state: Forest) {
         .unwrap();
 
     assert!(matches!(response_one.status, CertificateStatus::Settled));
-    let epoch_number = response_one.epoch_number.unwrap();
 
-    let response_two: CertificateHeader = client
-        .request(
-            "interop_getCertificateHeader",
-            rpc_params![certificate_two_id],
+    // A network can settle several certificates in the same epoch, so only
+    // the settlement order is guaranteed.
+    let position = |header: &CertificateHeader| {
+        (
+            header.epoch_number.unwrap(),
+            header.certificate_index.unwrap(),
         )
-        .await
-        .unwrap();
-
-    assert!(
-        matches!(response_two.epoch_number, Some(epoch_number_two) if
-epoch_number < epoch_number_two)
-    );
+    };
+    let (first, second) = (position(&response_one), position(&response_two));
+    assert!(first < second, "expected {first:?} to precede {second:?}");
 
     scenario.teardown();
 }

@@ -1,6 +1,5 @@
 use std::future::IntoFuture as _;
 
-use agglayer_jsonrpc_api::testutils::TestContext;
 use http::Request;
 use http_body_util::Empty;
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
@@ -12,8 +11,8 @@ use crate::node::api;
 #[test_log::test(tokio::test)]
 async fn healthcheck_method_can_be_called() {
     let router = api::rest::health_router("test-version".to_string());
-    let addr = TestContext::next_available_address();
-    let listener = TcpListener::bind(addr).await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
 
     let token = CancellationToken::new();
     tokio::spawn(

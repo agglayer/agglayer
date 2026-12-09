@@ -15,7 +15,7 @@ use alloy::{
     network::TransactionBuilder as _,
     node_bindings::Anvil,
     primitives::U256,
-    providers::{Provider, ProviderBuilder},
+    providers::{ext::AnvilApi, Provider, ProviderBuilder},
     rpc::types::TransactionRequest,
     transports::{RpcError, TransportError, TransportErrorKind},
 };
@@ -742,39 +742,24 @@ async fn find_recent_mined_transaction(
 
 #[tokio::test]
 async fn tx_hash_on_l1_for_nonce_returns_mined_tx() {
-    let anvil = Anvil::new().spawn();
+    // Mine explicitly: with automine, anvil drops a mined tx from its pool
+    // after the receipt is visible, and the sender+nonce lookup still sees
+    // it as pending in between. `anvil_mine` prunes the pool before it
+    // returns.
+    let anvil = Anvil::new().arg("--no-mining").spawn();
     let sender = anvil.addresses()[0];
     let provider = build_provider(&anvil);
 
     let tx = TransactionRequest::default()
         .to(anvil.addresses()[1])
         .value(U256::from(1));
-    let receipt = provider
-        .send_transaction(tx)
-        .await
-        .unwrap()
-        .get_receipt()
+    let pending = provider.send_transaction(tx).await.unwrap();
+    provider.anvil_mine(Some(1), None).await.unwrap();
+
+    let result = tx_hash_on_l1_for_nonce(&provider, sender, Nonce(0))
         .await
         .unwrap();
-
-    // Anvil's `eth_getTransactionBySenderAndNonce` index can briefly lag
-    // behind receipt availability under load (e.g. coverage instrumentation
-    // on CI), transiently returning `None` or a still-pending transaction
-    // for a freshly mined nonce. Poll with a bounded deadline so the test
-    // asserts eventual consistency instead of a single racy read; a genuine
-    // regression still fails once the deadline elapses.
-    let expected = SettlementTxHash::from(receipt.transaction_hash);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let result = loop {
-        let result = tx_hash_on_l1_for_nonce(&provider, sender, Nonce(0))
-            .await
-            .unwrap();
-        if result.is_some() || Instant::now() >= deadline {
-            break result;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    assert_eq!(result, Some(expected));
+    assert_eq!(result, Some(SettlementTxHash::from(*pending.tx_hash())));
 }
 
 #[tokio::test]
