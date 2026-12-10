@@ -73,7 +73,7 @@ dependencies = [
  "agglayer-certificate-orchestrator",
  "agglayer-config",
  "agglayer-contracts",
- "agglayer-primitives 0.18.0",
+ "agglayer-primitives 0.19.0",
  "agglayer-sp1",
  "agglayer-storage",
  "agglayer-types",
@@ -115,9 +115,8 @@ dependencies = [
 
 [[package]]
 name = "agglayer-bincode"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69d92898e22d638a4e03be445e0fa35ec787088eaf1797212b2369356b5d2443"
+version = "0.19.0"
+source = "git+https://github.com/agglayer/interop?rev=5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3#5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3"
 dependencies = [
  "bincode",
  "serde",
@@ -187,7 +186,7 @@ name = "agglayer-config"
 version = "0.1.0"
 dependencies = [
  "agglayer-config",
- "agglayer-primitives 0.18.0",
+ "agglayer-primitives 0.19.0",
  "agglayer-types",
  "alloy-primitives",
  "educe",
@@ -213,7 +212,7 @@ name = "agglayer-contracts"
 version = "0.1.0"
 dependencies = [
  "agglayer-errors",
- "agglayer-primitives 0.18.0",
+ "agglayer-primitives 0.19.0",
  "agglayer-types",
  "alloy",
  "async-trait",
@@ -296,14 +295,14 @@ dependencies = [
  "axum 0.8.8",
  "eyre",
  "http 1.4.0",
- "prost 0.13.5",
- "prost-types 0.13.5",
+ "prost 0.14.3",
+ "prost-types 0.14.3",
  "serde",
  "serde_json",
  "tokio",
  "tokio-stream",
- "tonic 0.13.1",
- "tonic-reflection",
+ "tonic 0.14.9",
+ "tonic-reflection 0.14.9",
  "tonic-types",
  "tower 0.4.13",
  "tracing",
@@ -315,7 +314,8 @@ name = "agglayer-grpc-client"
 version = "0.1.0"
 dependencies = [
  "agglayer-grpc-types",
- "tonic 0.13.1",
+ "tonic 0.14.9",
+ "tonic-prost",
 ]
 
 [[package]]
@@ -323,7 +323,8 @@ name = "agglayer-grpc-server"
 version = "0.1.0"
 dependencies = [
  "agglayer-grpc-types",
- "tonic 0.13.1",
+ "tonic 0.14.9",
+ "tonic-prost",
 ]
 
 [[package]]
@@ -338,7 +339,7 @@ dependencies = [
  "hex",
  "insta",
  "pbjson",
- "prost 0.13.5",
+ "prost 0.14.3",
  "rstest",
  "serde",
  "thiserror 2.0.18",
@@ -346,25 +347,23 @@ dependencies = [
 
 [[package]]
 name = "agglayer-interop"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "779ae81665f90948a0c2d943a817411751c5d21483b6be71c56f74e5abbd0b0f"
+version = "0.19.0"
+source = "git+https://github.com/agglayer/interop?rev=5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3#5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3"
 dependencies = [
  "agglayer-interop-grpc-types",
- "agglayer-interop-types 0.18.0",
+ "agglayer-interop-types 0.19.0",
 ]
 
 [[package]]
 name = "agglayer-interop-grpc-types"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9687aa47c3db95cdb39be359faba7327f6f012ab8aad1bb5c7635d321b423dd2"
+version = "0.19.0"
+source = "git+https://github.com/agglayer/interop?rev=5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3#5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3"
 dependencies = [
- "agglayer-bincode 0.18.0",
- "agglayer-interop-types 0.18.0",
+ "agglayer-bincode 0.19.0",
+ "agglayer-interop-types 0.19.0",
  "bincode",
  "pbjson",
- "prost 0.13.5",
+ "prost 0.14.3",
  "serde",
  "thiserror 2.0.18",
  "tonic-types",
@@ -392,18 +391,17 @@ dependencies = [
 
 [[package]]
 name = "agglayer-interop-types"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ac2712260b1b13f4f8e68f87588822a51439458cbe2ac6180272686b28438f1"
+version = "0.19.0"
+source = "git+https://github.com/agglayer/interop?rev=5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3#5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3"
 dependencies = [
- "agglayer-bincode 0.18.0",
- "agglayer-primitives 0.18.0",
- "agglayer-tries 0.18.0",
+ "agglayer-bincode 0.19.0",
+ "agglayer-primitives 0.19.0",
+ "agglayer-tries 0.19.0",
  "arbitrary",
  "hex",
  "serde",
  "thiserror 2.0.18",
- "unified-bridge 0.18.0",
+ "unified-bridge 0.19.0",
 ]
 
 [[package]]
@@ -417,7 +415,7 @@ dependencies = [
  "agglayer-settlement-service",
  "agglayer-storage",
  "agglayer-telemetry 0.1.0",
- "agglayer-tries 0.18.0",
+ "agglayer-tries 0.19.0",
  "agglayer-types",
  "agglayer-utils",
  "alloy",
@@ -427,7 +425,7 @@ dependencies = [
  "futures",
  "http 1.4.0",
  "http-body-util",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "hyper-util",
  "insta",
  "jsonrpsee",
@@ -452,7 +450,7 @@ dependencies = [
  "tracing",
  "tracing-capture",
  "tracing-subscriber",
- "unified-bridge 0.18.0",
+ "unified-bridge 0.19.0",
 ]
 
 [[package]]
@@ -486,7 +484,7 @@ dependencies = [
  "hex",
  "http 1.4.0",
  "http-body-util",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "hyper-util",
  "jsonrpsee",
  "lazy_static",
@@ -508,7 +506,7 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "toml 1.0.6+spec-1.1.0",
- "tonic 0.13.1",
+ "tonic 0.14.9",
  "tower 0.4.13",
  "tower-http",
  "tracing",
@@ -537,6 +535,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e8044153c8ab9f699497d740df2998a884e931a53adbc8f0111a0dbcd4d683e"
 dependencies = [
  "alloy-primitives",
+ "byteorder",
+ "derive_more 2.1.1",
+ "hex",
+ "k256",
+ "serde",
+ "tiny-keccak",
+]
+
+[[package]]
+name = "agglayer-primitives"
+version = "0.19.0"
+source = "git+https://github.com/agglayer/interop?rev=5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3#5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3"
+dependencies = [
+ "alloy-primitives",
  "arbitrary",
  "byteorder",
  "derive_more 2.1.1",
@@ -555,7 +567,7 @@ dependencies = [
  "agglayer-contracts",
  "agglayer-errors",
  "agglayer-storage",
- "agglayer-tries 0.18.0",
+ "agglayer-tries 0.19.0",
  "agglayer-types",
  "agglayer-utils",
  "alloy",
@@ -618,7 +630,7 @@ dependencies = [
 name = "agglayer-sp1"
 version = "0.1.0"
 dependencies = [
- "agglayer-interop-types 0.18.0",
+ "agglayer-interop-types 0.19.0",
  "serde",
  "sp1-core-executor 6.9.0",
  "sp1-hypercube",
@@ -638,7 +650,7 @@ dependencies = [
  "agglayer-sp1",
  "agglayer-storage",
  "agglayer-telemetry 0.1.0",
- "agglayer-tries 0.18.0",
+ "agglayer-tries 0.19.0",
  "agglayer-types",
  "agglayer-utils",
  "alloy-primitives",
@@ -655,8 +667,8 @@ dependencies = [
  "pessimistic-proof",
  "pessimistic-proof-test-suite",
  "prometheus",
- "prost 0.13.5",
- "prost-types 0.13.5",
+ "prost 0.14.3",
+ "prost-types 0.14.3",
  "rand 0.9.3",
  "rocksdb",
  "rstest",
@@ -739,11 +751,10 @@ dependencies = [
 
 [[package]]
 name = "agglayer-tries"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98df04eef24bb075e7f92ad93de99b475d9a326066ec14ca29abde8b31f5d03b"
+version = "0.19.0"
+source = "git+https://github.com/agglayer/interop?rev=5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3#5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3"
 dependencies = [
- "agglayer-primitives 0.18.0",
+ "agglayer-primitives 0.19.0",
  "hex",
  "serde",
  "serde_with",
@@ -754,11 +765,11 @@ dependencies = [
 name = "agglayer-types"
 version = "0.1.0"
 dependencies = [
- "agglayer-bincode 0.18.0",
- "agglayer-interop-types 0.18.0",
- "agglayer-primitives 0.18.0",
+ "agglayer-bincode 0.19.0",
+ "agglayer-interop-types 0.19.0",
+ "agglayer-primitives 0.19.0",
  "agglayer-sp1",
- "agglayer-tries 0.18.0",
+ "agglayer-tries 0.19.0",
  "agglayer-types",
  "alloy",
  "arbitrary",
@@ -774,7 +785,7 @@ dependencies = [
  "strum_macros 0.28.0",
  "thiserror 2.0.18",
  "ulid",
- "unified-bridge 0.18.0",
+ "unified-bridge 0.19.0",
 ]
 
 [[package]]
@@ -2452,7 +2463,7 @@ dependencies = [
  "http 1.4.0",
  "http-body 0.4.6",
  "hyper 0.14.32",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "hyper-rustls 0.24.2",
  "hyper-rustls 0.27.7",
  "hyper-util",
@@ -2469,10 +2480,12 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-json"
-version = "0.62.5"
+version = "0.62.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9648b0bb82a2eedd844052c6ad2a1a822d1f8e3adee5fbf668366717e428856a"
+checksum = "701a947f4797e52a911e114a898667c746c39feea467bbd1abd7b3721f702ffa"
 dependencies = [
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
  "aws-smithy-types",
 ]
 
@@ -2522,11 +2535,12 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-runtime-api"
-version = "1.11.6"
+version = "1.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "876ab3c9c29791ba4ba02b780a3049e21ec63dabda09268b175272c3733a79e6"
+checksum = "9db177daa6ba8afb9ee1aefcf548c907abcf52065e394ee11a92780057fe0e8c"
 dependencies = [
  "aws-smithy-async",
+ "aws-smithy-runtime-api-macros",
  "aws-smithy-types",
  "bytes",
  "http 0.2.12",
@@ -2538,10 +2552,32 @@ dependencies = [
 ]
 
 [[package]]
-name = "aws-smithy-types"
-version = "1.4.6"
+name = "aws-smithy-runtime-api-macros"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2b1117b3b2bbe166d11199b540ceed0d0f7676e36e7b962b5a437a9971eac75"
+checksum = "ce237f890a2283c9b328955c3b0918d2d5bf66a1cb6ceccd36a0047246fbc6e6"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "aws-smithy-schema"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7442cb268338f0eb8278140a107c046756aa01093d8ef5e99628d34ae09c94f5"
+dependencies = [
+ "aws-smithy-runtime-api",
+ "aws-smithy-types",
+ "http 1.4.0",
+]
+
+[[package]]
+name = "aws-smithy-types"
+version = "1.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "55752025c39c0e094962fd73f1c57014b191f678612e517f219468e575af9822"
 dependencies = [
  "base64-simd",
  "bytes",
@@ -2555,7 +2591,6 @@ dependencies = [
  "itoa",
  "num-integer",
  "pin-project-lite",
- "pin-utils",
  "ryu",
  "serde",
  "time",
@@ -2599,7 +2634,7 @@ dependencies = [
  "http 1.4.0",
  "http-body 1.0.1",
  "http-body-util",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "hyper-util",
  "itoa",
  "matchit 0.7.3",
@@ -2635,7 +2670,7 @@ dependencies = [
  "http 1.4.0",
  "http-body 1.0.1",
  "http-body-util",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "hyper-util",
  "itoa",
  "matchit 0.8.4",
@@ -4441,11 +4476,11 @@ dependencies = [
 name = "ecdsa-proof-lib"
 version = "0.1.0"
 dependencies = [
- "agglayer-primitives 0.18.0",
- "agglayer-tries 0.18.0",
+ "agglayer-primitives 0.19.0",
+ "agglayer-tries 0.19.0",
  "k256",
  "serde",
- "unified-bridge 0.18.0",
+ "unified-bridge 0.19.0",
 ]
 
 [[package]]
@@ -4973,7 +5008,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "jsonwebtoken",
  "once_cell",
  "prost 0.14.3",
@@ -4983,7 +5018,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "tonic 0.14.6",
+ "tonic 0.14.9",
  "tonic-prost",
  "tower 0.5.3",
  "tower-layer",
@@ -5447,9 +5482,9 @@ dependencies = [
 
 [[package]]
 name = "hyper"
-version = "1.8.1"
+version = "1.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ab2d4f250c3d7b1c9fcdff1cece94ea4e2dfbec68614f7b87cb205f24ca9d11"
+checksum = "d22053281f852e11534f5198498373cbb59295120a20771d90f7ed1897490a72"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -5462,7 +5497,6 @@ dependencies = [
  "httpdate",
  "itoa",
  "pin-project-lite",
- "pin-utils",
  "smallvec",
  "tokio",
  "want",
@@ -5490,7 +5524,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3c93eb611681b207e1fe55d5a71ecf91572ec8a6705cdb6857f7d8d5242cf58"
 dependencies = [
  "http 1.4.0",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "hyper-util",
  "log",
  "rustls 0.23.46",
@@ -5508,7 +5542,7 @@ version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b90d566bffbce6a75bd8b09a05aa8c2cb1fabb6cb348f8840c9e4c90a0d83b0"
 dependencies = [
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "hyper-util",
  "pin-project-lite",
  "tokio",
@@ -5523,7 +5557,7 @@ checksum = "70206fc6890eaca9fde8a0bf71caa2ddfc9fe045ac9e5c70df101a7dbde866e0"
 dependencies = [
  "bytes",
  "http-body-util",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "hyper-util",
  "native-tls",
  "tokio",
@@ -5543,7 +5577,7 @@ dependencies = [
  "futures-util",
  "http 1.4.0",
  "http-body 1.0.1",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "ipnet",
  "libc",
  "percent-encoding",
@@ -5818,7 +5852,7 @@ dependencies = [
  "futures",
  "hex",
  "http-body-util",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "hyper-util",
  "jsonrpsee",
  "lazy_static",
@@ -6095,7 +6129,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "http-body 1.0.1",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "hyper-rustls 0.27.7",
  "hyper-util",
  "jsonrpsee-core",
@@ -6134,7 +6168,7 @@ dependencies = [
  "http 1.4.0",
  "http-body 1.0.1",
  "http-body-util",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "hyper-util",
  "jsonrpsee-core",
  "jsonrpsee-types",
@@ -7739,8 +7773,8 @@ name = "pessimistic-proof"
 version = "0.1.0"
 dependencies = [
  "agglayer-elf-build",
- "agglayer-primitives 0.18.0",
- "agglayer-tries 0.18.0",
+ "agglayer-primitives 0.19.0",
+ "agglayer-tries 0.19.0",
  "arbitrary",
  "color-eyre",
  "eyre",
@@ -7757,16 +7791,16 @@ dependencies = [
  "sp1-sdk 6.9.0",
  "thiserror 2.0.18",
  "tiny-keccak",
- "unified-bridge 0.18.0",
+ "unified-bridge 0.19.0",
 ]
 
 [[package]]
 name = "pessimistic-proof-core"
 version = "0.1.0"
 dependencies = [
- "agglayer-bincode 0.18.0",
- "agglayer-primitives 0.18.0",
- "agglayer-tries 0.18.0",
+ "agglayer-bincode 0.19.0",
+ "agglayer-primitives 0.19.0",
+ "agglayer-tries 0.19.0",
  "alloy",
  "alloy-primitives",
  "arbitrary",
@@ -7781,14 +7815,14 @@ dependencies = [
  "thiserror 2.0.18",
  "toml 1.0.6+spec-1.1.0",
  "tracing",
- "unified-bridge 0.18.0",
+ "unified-bridge 0.19.0",
 ]
 
 [[package]]
 name = "pessimistic-proof-test-suite"
 version = "0.1.0"
 dependencies = [
- "agglayer-tries 0.18.0",
+ "agglayer-tries 0.19.0",
  "agglayer-types",
  "alloy",
  "base64 0.22.1",
@@ -7812,7 +7846,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
- "unified-bridge 0.18.0",
+ "unified-bridge 0.19.0",
  "uuid 1.22.0",
 ]
 
@@ -8319,7 +8353,7 @@ dependencies = [
  "tokio-util",
  "tonic 0.13.1",
  "tonic-health",
- "tonic-reflection",
+ "tonic-reflection 0.13.1",
  "tower 0.4.13",
  "tracing",
 ]
@@ -8344,7 +8378,7 @@ dependencies = [
  "toml 0.8.23",
  "tonic 0.13.1",
  "tonic-health",
- "tonic-reflection",
+ "tonic-reflection 0.13.1",
  "tower 0.4.13",
  "tracing",
  "tracing-subscriber",
@@ -8732,7 +8766,7 @@ dependencies = [
  "http 1.4.0",
  "http-body 1.0.1",
  "http-body-util",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "hyper-rustls 0.27.7",
  "hyper-tls",
  "hyper-util",
@@ -8779,7 +8813,7 @@ dependencies = [
  "http 1.4.0",
  "http-body 1.0.1",
  "http-body-util",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "hyper-rustls 0.27.7",
  "hyper-util",
  "js-sys",
@@ -9492,9 +9526,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.149"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83fc039473c5595ace860d8c4fafa220ff474b3fc6bfdb4293327f1a37e94d86"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -11995,7 +12029,7 @@ dependencies = [
  "http 1.4.0",
  "http-body 1.0.1",
  "http-body-util",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "hyper-timeout",
  "hyper-util",
  "percent-encoding",
@@ -12023,20 +12057,13 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "bytes",
- "h2 0.4.19",
  "http 1.4.0",
  "http-body 1.0.1",
  "http-body-util",
- "hyper 1.8.1",
- "hyper-timeout",
- "hyper-util",
  "percent-encoding",
  "pin-project",
  "prost 0.13.5",
- "socket2 0.5.10",
- "tokio",
  "tokio-stream",
- "tower 0.5.3",
  "tower-layer",
  "tower-service",
  "tracing",
@@ -12045,9 +12072,9 @@ dependencies = [
 
 [[package]]
 name = "tonic"
-version = "0.14.6"
+version = "0.14.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac2a5518c70fa84342385732db33fb3f44bc4cc748936eb5833d2df34d6445ef"
+checksum = "e2cdfc673aabd30fe8fee92e65837b644c37c5d47f0f97ae6d5e0f1237d15e1b"
 dependencies = [
  "async-trait",
  "axum 0.8.8",
@@ -12057,7 +12084,7 @@ dependencies = [
  "http 1.4.0",
  "http-body 1.0.1",
  "http-body-util",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "hyper-timeout",
  "hyper-util",
  "percent-encoding",
@@ -12067,11 +12094,13 @@ dependencies = [
  "tokio",
  "tokio-rustls 0.26.4",
  "tokio-stream",
+ "tokio-util",
  "tower 0.5.3",
  "tower-layer",
  "tower-service",
  "tracing",
  "webpki-roots 1.0.10",
+ "zstd 0.14.3",
 ]
 
 [[package]]
@@ -12102,13 +12131,13 @@ dependencies = [
 
 [[package]]
 name = "tonic-prost"
-version = "0.14.6"
+version = "0.14.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50849f68853be452acf590cde0b146665b8d507b3b8af17261df47e02c209ea0"
+checksum = "eba464054e2226f182a34489b8b079bf4c6e3e7ab5fd7fc30e024f24aa92a484"
 dependencies = [
  "bytes",
  "prost 0.14.3",
- "tonic 0.14.6",
+ "tonic 0.14.9",
 ]
 
 [[package]]
@@ -12125,14 +12154,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "tonic-types"
-version = "0.13.1"
+name = "tonic-reflection"
+version = "0.14.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07439468da24d5f211d3f3bd7b63665d8f45072804457e838a87414a478e2db8"
+checksum = "7eb4700e220803efd45baf3babaa1958c79adc9e0fe6fbd4422f9188d1e57d26"
 dependencies = [
- "prost 0.13.5",
- "prost-types 0.13.5",
- "tonic 0.13.1",
+ "prost 0.14.3",
+ "prost-types 0.14.3",
+ "tokio",
+ "tokio-stream",
+ "tonic 0.14.9",
+ "tonic-prost",
+]
+
+[[package]]
+name = "tonic-types"
+version = "0.14.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ccbb6c31deb8e99dcdf87df19c5289b7838a600da74a8224baa671e52fe7c5ad"
+dependencies = [
+ "prost 0.14.3",
+ "prost-types 0.14.3",
+ "tonic 0.14.9",
 ]
 
 [[package]]
@@ -12416,7 +12459,7 @@ dependencies = [
  "futures",
  "http 1.4.0",
  "http-body-util",
- "hyper 1.8.1",
+ "hyper 1.11.0",
  "prost 0.13.5",
  "reqwest 0.12.28",
  "serde",
@@ -12548,12 +12591,11 @@ dependencies = [
 
 [[package]]
 name = "unified-bridge"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62ce082436452df64a9a54811137c4e7f0d80046600fd58f959294564258ca6c"
+version = "0.19.0"
+source = "git+https://github.com/agglayer/interop?rev=5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3#5ef149ab2f2bf88a1e9dae5f701b12f118fc33b3"
 dependencies = [
- "agglayer-primitives 0.18.0",
- "agglayer-tries 0.18.0",
+ "agglayer-primitives 0.19.0",
+ "agglayer-tries 0.19.0",
  "arbitrary",
  "hex-literal",
  "serde",
