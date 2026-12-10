@@ -133,7 +133,7 @@ pub mod certificate_submission_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = SubmitCertificateSvc(inner);
-                        let codec = tonic::codec::ProstCodec::default();
+                        let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
                                 accept_compression_encodings,
@@ -320,7 +320,7 @@ pub mod configuration_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetEpochConfigurationSvc(inner);
-                        let codec = tonic::codec::ProstCodec::default();
+                        let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
                                 accept_compression_encodings,
@@ -520,7 +520,7 @@ pub mod node_state_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetCertificateHeaderSvc(inner);
-                        let codec = tonic::codec::ProstCodec::default();
+                        let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
                                 accept_compression_encodings,
@@ -574,7 +574,7 @@ pub mod node_state_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetLatestCertificateHeaderSvc(inner);
-                        let codec = tonic::codec::ProstCodec::default();
+                        let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
                                 accept_compression_encodings,
@@ -620,7 +620,7 @@ pub mod node_state_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetNetworkInfoSvc(inner);
-                        let codec = tonic::codec::ProstCodec::default();
+                        let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(
                                 accept_compression_encodings,
