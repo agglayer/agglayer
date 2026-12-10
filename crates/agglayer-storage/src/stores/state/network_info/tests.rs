@@ -7,7 +7,6 @@ use rstest::rstest;
 
 use super::*;
 use crate::{
-    columns::latest_settled_certificate_per_network::SettledCertificate as SettledCursor,
     stores::{
         state::tests::{network_id, store},
         NetworkInfoReader, NetworkSettlement, StateReader, StateWriter,
@@ -22,8 +21,21 @@ use crate::{
     },
 };
 
-/// The settlement of `certificate` in epoch 0, as the network task publishes
-/// it.
+/// Submit `certificate` with `status`, with a pending store that accepts
+/// its body.
+fn submit(
+    store: &StateStore,
+    certificate: &Certificate,
+    status: &CertificateStatus,
+) -> eyre::Result<()> {
+    let mut pending = crate::tests::mocks::MockPendingStore::new();
+    pending
+        .expect_insert_pending_certificate()
+        .returning(|_, _, _| Ok(()));
+    store.submit_certificate(&pending, certificate, status)
+}
+
+/// The settlement of `certificate`, as the network task publishes it.
 fn settlement(
     certificate: &Certificate,
     new_pp_root: Digest,
@@ -33,8 +45,6 @@ fn settlement(
     NetworkSettlement {
         certificate_id: certificate.hash(),
         height: certificate.height,
-        epoch_number: EpochNumber::ZERO,
-        certificate_index: CertificateIndex::ZERO,
         new_pp_root,
         new_local_exit_root: certificate.new_local_exit_root,
         settled_let_leaf_count,
@@ -70,7 +80,7 @@ fn stored_settled_row(store: &StateStore, network_id: NetworkId) -> SettledCerti
 /// return, and the flush is what notices.
 fn owned_store() -> (crate::tests::TempDBDir, StateStore) {
     let tmp = crate::tests::TempDBDir::new();
-    let db = std::sync::Arc::new(StateStore::init_db(tmp.path.as_path(), None).unwrap());
+    let db = std::sync::Arc::new(StateStore::init_db(tmp.path.as_path()).unwrap());
 
     (
         tmp,
@@ -337,20 +347,6 @@ fn settled_info_advances_together(
         assert_eq!(info.settled_claim, expected_claim);
         // The type is the settled certificate's, even when it changes.
         assert_eq!(info.network_type, settlement.network_type);
-        assert_eq!(
-            store
-                .get_latest_settled_certificate_per_network(&network_id)
-                .unwrap(),
-            Some((
-                network_id,
-                SettledCursor(
-                    certificate_id,
-                    height,
-                    EpochNumber::ZERO,
-                    CertificateIndex::ZERO
-                )
-            ))
-        );
         // The row stores the LER too, so it never depends on the header.
         let row = stored_settled_row(&store, network_id);
         assert_eq!(
@@ -510,9 +506,6 @@ fn failed_settlement_batch_leaves_both_representations_unchanged() {
     store
         .insert_certificate_header(&next, CertificateStatus::Settled)
         .unwrap();
-    let cursor = store
-        .get_latest_settled_certificate_per_network(&network_id)
-        .unwrap();
     let info = store.get_network_info(network_id).unwrap();
     drop(store);
 
@@ -529,12 +522,6 @@ fn failed_settlement_batch_leaves_both_representations_unchanged() {
         store.set_latest_settled_certificate_for_network(&network_id, &next_settlement),
         Err(Error::DBError(DBError::ReadOnlyMode))
     ));
-    assert_eq!(
-        store
-            .get_latest_settled_certificate_per_network(&network_id)
-            .unwrap(),
-        cursor
-    );
     assert_eq!(store.get_network_info(network_id).unwrap(), info);
 }
 
@@ -600,11 +587,7 @@ fn settlement_does_not_borrow_the_next_settlements_leaf_count(network_id: Networ
     store
         .set_latest_settled_certificate_for_network(
             &network_id,
-            &NetworkSettlement {
-                epoch_number: epoch,
-                certificate_index: CertificateIndex::new(1),
-                ..settlement(&next, Digest([0xcc; 32]), 2, Some(claim.clone()))
-            },
+            &settlement(&next, Digest([0xcc; 32]), 2, Some(claim.clone())),
         )
         .unwrap();
 
@@ -701,9 +684,7 @@ fn pending_and_proven_writers_preserve_other_rows_and_header_metadata() {
     let error = CertificateStatus::error(agglayer_types::CertificateStatusError::InternalError(
         "retry".into(),
     ));
-    store
-        .publish_pending_certificate(&certificate, &error)
-        .unwrap();
+    submit(&store, &certificate, &error).unwrap();
     let header = store.get_certificate_header(&id).unwrap().unwrap();
     assert_eq!(header.status, error);
     assert_eq!(header.new_local_exit_root, certificate.new_local_exit_root);
@@ -786,8 +767,10 @@ fn failed_pending_batch_preserves_initial_header_and_previous_pointer() {
         BackupClient::noop(),
     );
     assert!(matches!(
-        store.publish_pending_certificate(&next, &CertificateStatus::Proven),
-        Err(Error::DBError(DBError::ReadOnlyMode))
+        submit(&store, &next, &CertificateStatus::Proven)
+            .unwrap_err()
+            .downcast_ref::<Error>(),
+        Some(Error::DBError(DBError::ReadOnlyMode))
     ));
     assert_eq!(
         store.get_certificate_header(&next.hash()).unwrap().unwrap(),

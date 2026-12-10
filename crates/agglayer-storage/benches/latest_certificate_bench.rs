@@ -8,7 +8,7 @@ use agglayer_storage::{
     backup::BackupClient,
     stores::{state::StateStore, NetworkSettlement, StateWriter as _},
 };
-use agglayer_types::{CertificateId, CertificateIndex, Digest, EpochNumber, Height, NetworkType};
+use agglayer_types::{CertificateId, Digest, Height, NetworkType};
 use criterion::{criterion_group, criterion_main, Criterion};
 use rand::Rng;
 
@@ -36,7 +36,7 @@ fn bench_latest_certificate(c: &mut Criterion) {
     fn run(dir_path: std::path::PathBuf, expected: u32) -> Duration {
         std::fs::remove_dir_all(dir_path.clone()).unwrap();
 
-        let db = Arc::new(StateStore::init_db(dir_path.as_path(), None).unwrap());
+        let db = Arc::new(StateStore::init_db(dir_path.as_path()).unwrap());
         let store = StateStore::new(db.clone(), BackupClient::noop());
 
         for i in 1..=expected {
@@ -46,8 +46,6 @@ fn bench_latest_certificate(c: &mut Criterion) {
                     &NetworkSettlement {
                         certificate_id: CertificateId::new([0; 32].into()),
                         height: Height::ZERO,
-                        epoch_number: EpochNumber::ZERO,
-                        certificate_index: CertificateIndex::new(u64::from(i - 1)),
                         new_pp_root: Digest::ZERO,
                         new_local_exit_root: Digest::ZERO.into(),
                         settled_let_leaf_count: 0,

@@ -670,7 +670,11 @@ where
         let notification = (certificate.network_id, certificate.height, hash);
         spawn_blocking_in_current_span(move || {
             state
-                .submit_pending_certificate(pending_store.as_ref(), &certificate)
+                .submit_certificate(
+                    pending_store.as_ref(),
+                    &certificate,
+                    &CertificateStatus::Pending,
+                )
                 .inspect_err(|error| error!(?error, "Failed to persist pending certificate"))?;
             debug_store
                 .add_certificate(&certificate)

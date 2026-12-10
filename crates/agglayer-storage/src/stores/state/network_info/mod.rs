@@ -5,9 +5,8 @@
 //! from the database.
 //!
 //! Every read comes from the network info column and the certificate headers
-//! it points to, through one database snapshot. The legacy latest-certificate
-//! indexes are not read here: the backfill migration fills the column from
-//! them once, and the runtime writers keep it current.
+//! it points to, through one database snapshot. The column is the only place
+//! the latest-certificate pointers live: the runtime writers keep it current.
 use std::collections::BTreeMap;
 
 use agglayer_types::{
@@ -290,6 +289,18 @@ impl StateStore {
         )
     }
 
+    /// The network's pending pointer as its row records it: certificate id
+    /// and height, read without the header.
+    pub(super) fn cached_pending_pointer(
+        &self,
+        network_id: NetworkId,
+    ) -> Result<Option<(CertificateId, Height)>, Error> {
+        Self::decode_pending(self.db.get::<NetworkInfoColumn>(&network_info::Key {
+            network_id: network_id.to_u32(),
+            kind: ValueDiscriminants::LatestPendingCertificateInfo,
+        })?)
+    }
+
     /// A network's cache rows, from `snapshot`.
     fn cached_rows(snapshot: &Snapshot<'_>, network_id: NetworkId) -> Result<CachedRows, Error> {
         let keys = network_info::Key::all_keys_for_network(network_id);
@@ -358,9 +369,7 @@ impl StateStore {
     /// `snapshot`. The other stages are not read and come back as `None`.
     ///
     /// A pointer without its header is inconsistent storage: the writers
-    /// publish a pointer with or after its header, and the backfill skips a
-    /// legacy pending or proven pointer without one and fails on a settled
-    /// one.
+    /// publish a pointer with or after its header.
     fn join_headers(
         snapshot: &Snapshot<'_>,
         network_id: NetworkId,
@@ -539,20 +548,18 @@ impl StateStore {
         &self,
         network_id: NetworkId,
     ) -> Result<Option<Height>, Error> {
-        Ok(Self::decode_pending(
-            self.row(network_id, ValueDiscriminants::LatestPendingCertificateInfo)?,
-        )?
-        .map(|(_, height)| height))
+        Ok(self
+            .cached_pending_pointer(network_id)?
+            .map(|(_, height)| height))
     }
 
     pub fn get_latest_pending_certificate_id(
         &self,
         network_id: NetworkId,
     ) -> Result<Option<CertificateId>, Error> {
-        Ok(Self::decode_pending(
-            self.row(network_id, ValueDiscriminants::LatestPendingCertificateInfo)?,
-        )?
-        .map(|(certificate_id, _)| certificate_id))
+        Ok(self
+            .cached_pending_pointer(network_id)?
+            .map(|(certificate_id, _)| certificate_id))
     }
 
     pub fn get_latest_proven_certificate_id(
@@ -572,8 +579,6 @@ impl StateStore {
         )
     }
 }
-
-pub(super) mod backfill;
 
 #[cfg(test)]
 mod tests;

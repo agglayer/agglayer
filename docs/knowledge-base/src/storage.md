@@ -47,7 +47,6 @@ State DB (`stores/state/cf_definitions.rs`):
 
 - `certificate_header_cf`
 - `certificate_per_network_cf`
-- `latest_settled_certificate_per_network_cf`
 - `metadata_cf`
 - `local_exit_tree_per_network_cf`
 - `balance_tree_per_network_cf`
@@ -57,8 +56,6 @@ State DB (`stores/state/cf_definitions.rs`):
 
 Pending DB (`stores/pending/cf_definitions.rs`):
 
-- `latest_proven_certificate_per_network_cf`
-- `latest_pending_certificate_per_network_cf`
 - `pending_queue_cf`
 - `proof_per_certificate_cf`
 
@@ -127,48 +124,49 @@ When changing storage schemas or keys:
 2. Keep reads backward-compatible where possible.
 3. Add tests covering upgrade and rollback behavior.
 
-## Network info backfill
+## Network info
 
-`network_info_cf` caches each network's latest certificate pointers, its network type, and its latest settled claim.
-It is the runtime source of those pointers; see [Reader cutover](#reader-cutover).
-The legacy latest-certificate indexes hold the same pointers:
-`latest_settled_certificate_per_network_cf` in the state DB,
-and the latest pending and proven indexes in the pending DB.
-The writers keep both up to date for an operational bake period,
-after which a schema migration can drop the legacy indexes.
-Submission
-and explicit pending/proven overrides write both representations through the [shared certificate updater][certificate-updater].
-The state store serializes normal submissions through the height check and both database writes.
-One storage-owned submission mutex covers this short sequence across networks;
+`network_info_cf` holds each network's latest certificate pointers, its network type,
+and its latest settled claim.
+It is the only place those pointers live, for readers and writers alike;
+see [Reader cutover](#reader-cutover).
+The legacy latest-certificate indexes that used to hold them are gone:
+see [Legacy index removal](#legacy-index-removal).
+
+Submission goes through one state store operation, for normal RPC submission and admin force-push alike.
+It refuses a certificate whose header is settled,
+and one below the height the network's pending pointer row records;
+the same height is accepted and replaces the pending certificate.
+Then it writes the certificate body to the pending DB,
+and the header and the pending pointer together in one state DB batch.
+That batch creates a missing header or preserves its metadata while updating its status.
+The state store requests any submission backup after the batch succeeds.
+Both refusals happen before anything is written.
+
+The state store holds its metric mutation lock from those checks to the gauge updates.
+That one lock serializes submissions across networks, so two of them cannot interleave
+and the pending height cannot move backwards;
+no separate submission mutex exists.
 L1 requests, initial replacement validation, debug writes, and orchestrator notifications run outside it.
-The existing height check remains inside the pending write.
-Admin operations require exclusive operational access and do not take the submission mutex.
-Proof completion uses the sequential network task and a storage async adapter,
-without a submission lock.
+The height check reads the pointer row, not the header it names:
+a pointer whose header is gone does not block the submission that replaces it.
+
+The explicit pending and proven overrides each write one cache row.
+They can move a pointer backwards, and they do not change any header status.
+Admin operations require exclusive operational access.
+Proof completion uses the sequential network task and a storage async adapter.
 Changing an arbitrary header's status to `Proven` does not advance the proven pointer.
 Settlement also writes the network type; pending and proven writes leave it untouched.
 
-Submission reuses the pending store's height check and rejects changes to settled certificates.
 Persisted header identity and proof-completion inputs are trusted.
-It uses the existing insertion order: legacy pending pointer, certificate body, then header
-and cached pending pointer together in one state DB batch.
-That batch creates a missing header or preserves its metadata while updating its status.
-The state store requests any submission backup after the batch succeeds.
-The legacy pending pointer lands before the body and the header;
-only the legacy writer's own height check reads it.
-Explicit overrides retain the ability to move a pointer backwards.
-Admin force-push uses the same submission updater,
-including initial header creation for a certificate that has no header yet.
 Status, error, height, epoch, index, and local exit root remain certificate-header facts.
 Only pending height/id and proven id are written to their respective cache rows.
 
 The state and pending databases cannot share a transaction.
-Explicit pointer overrides write the cache before the legacy pointer.
 Success means all writes for the requested operation completed.
-The updater returns database errors immediately as `eyre::Error` with write-stage context.
-It does not retry, roll back, or repair a partial publication on a later write.
-A failure between writes can leave the legacy and cached pointers out of sync;
-operators must repair that state before relying on it.
+Submission returns database errors immediately as `eyre::Error` with write-stage context.
+It does not retry, roll back, or repair a partial publication on a later write:
+a body whose state batch failed stays in the pending DB without a header.
 Crash recovery between consecutive writes is outside this writer's scope.
 On proof completion, the network task logs a publication error and continues processing.
 Normal RPC submission retains its original one-time certificate replacement validation,
@@ -178,14 +176,18 @@ concurrent same-height requests retain the preexisting replacement race.
 Admin force-push bypasses normal replacement validation but still refuses changes to settled certificates.
 The standalone header-insertion helper is available only to tests and fixtures.
 
+The native network metrics follow the same writes.
+The state store updates the pending and proven height gauges and the pending error series
+right after the batch that moves the pointer, under the same lock,
+from the status of the header the pointer now names.
+The proven gauge takes its height from the header, like the readers do.
+A failed write leaves the gauges unchanged, and startup hydrates them from the cache.
+
 `getNetworkInfo` determines network existence from the cache alone:
 a network with any cached row is known, in the same snapshot that serves its fields.
-Legacy pointers skipped as junk by backfill do not make a network known.
 A missing network type does not make a pending-only or proven-only network unknown.
 Cache read failures propagate as errors, including a cached pointer without its header.
 Unknown networks retain the existing JSON-RPC error conversion and gRPC `NotFound` mapping.
-
-[certificate-updater]: ../../../crates/agglayer-storage/src/stores/certificate_updater.rs
 
 A settled row's claim is complete by construction.
 A settled row without a claim row means that no imported bridge exit
@@ -198,28 +200,24 @@ Every runtime reader of a latest certificate pointer uses `network_info_cf`:
 the `getNetworkInfo`, latest-known, latest-pending, and latest-settled certificate header requests,
 the orchestrator's startup discovery of networks with a proven certificate
 and each network task's settled height,
-and the native network metrics at startup and after an admin pending override.
-None of them reads the legacy indexes, and nothing at runtime compares the two or repairs one from the other.
+and the native network metrics at startup.
 Active-network discovery is a test and benchmark helper on the concrete state store;
 it lists the networks with a settled row.
-The backfill migration is the only remaining reader of the legacy indexes,
-besides tests and the legacy pending writer's own height check.
 
 A per-network read takes one database snapshot,
 reads the network's rows in one multi-get,
 and reads the headers of the certificates its pointers name in one more.
 Certificate-owned facts come from those headers:
 height, epoch, index, status, and error, and the settled local exit root.
-The cached pending height is not authoritative.
+The cached pending height is not authoritative for readers;
+only the submission height check uses it.
 A cached pointer whose header is missing is inconsistent storage and fails the read:
-the writers publish a pointer with or after its header,
-and the backfill skips a legacy pending or proven pointer without one and fails on a settled one.
+the writers publish a pointer with or after its header.
 A read resolves only the stages it serves, so only their pointers can fail it:
 `getNetworkInfo` reads the pending and settled headers,
 the latest-pending and latest-settled requests read their own stage,
 the latest-known request reads all three,
-the network task reads the settled header,
-and the metric refresh after an admin pending override reads the pending header.
+and the network task reads the settled header.
 A cached pending pointer whose header has settled since is not served as pending.
 
 Bulk reads scan the whole column once, deduplicate networks by id,
@@ -235,21 +233,10 @@ A later certificate submission spawns the task, which reads only the settled poi
 and the writers publish the network's gauges again;
 a rewritten pending or proven pointer heals its stage,
 while a dangling settled pointer keeps failing until the data is fixed offline
-or the state and pending backups are restored as a pair, as after a failed backfill.
+or the state and pending backups are restored as a pair.
 The scan lists every network with any row it knows, so a pending-only or proven-only network is found,
 and only interprets the pointer rows' values.
 A row kind this binary does not know, which a newer binary may have written, is skipped with a warning.
-
-The legacy reads remain on the concrete stores only,
-not on the store traits that the RPC, orchestrator, and metrics are generic over,
-so a new call site cannot pick them up by accident.
-
-The legacy pending writer still resets the pending error series,
-and the admin pending override refreshes it from the cache afterwards.
-Gauge and cache consistency under concurrent admin overrides of one network
-is not covered while both writers exist;
-the legacy index removal tracked in [agglayer/issues#273](https://github.com/agglayer/issues/issues/273)
-moves the metric updates onto the cache publication and restores that coverage.
 
 ### Settlement writer
 
@@ -264,15 +251,14 @@ is resumed after a restart.
 The network task reads the certificate's local exit root, type, and last imported bridge exit
 once, when the certificate task starts, and takes the leaf count from the local state
 it persists for that settlement.
-It hands the state store one settlement input with all of that,
-plus the height, epoch, and index of the legacy pointer;
+It hands the state store one settlement input with all of that, plus the height for the height gauge;
 the store derives nothing from the header, the live exit tree, or history.
 
-One state DB batch writes the legacy settled pointer, the network type, the complete settled row
+One state DB batch writes the network type, the complete settled row
 (certificate ID, local exit root, pessimistic root, leaf count), and the claim row
 when the certificate carries a claim.
 Every settlement writes every field of the settled row,
-so a backfilled root is replaced rather than cleared or carried over.
+so a root backfilled by an earlier release is replaced rather than cleared or carried over.
 A certificate without a claim leaves the claim row untouched,
 with no read of the previous claim.
 Pending and proven rows are not part of the batch, so their writers stay independent.
@@ -284,72 +270,42 @@ Only cancellation drops the task future while the blocking transition runs,
 and cancellation shuts the orchestrator down rather than replacing the task,
 so no second writer for the network starts while the detached transition finishes.
 Admin repair requires exclusive operational access with that processing quiesced.
-Nothing at runtime compares the cache with the legacy pointer or repairs preexisting divergence.
 
-### Backfill migration step
+### Legacy index removal
 
-The third state DB migration step fills `network_info_cf` from the legacy indexes,
-exactly once.
-It drops and recreates the column first,
-because rows written before that step may lack the claim history behind them.
-It reads everything before writing anything,
-and it writes the whole backfill in one batch before the step is recorded.
-A failure leaves the step unrecorded,
-and the next start recreates the column and runs the whole backfill again.
-After the step is recorded, nothing reads the legacy indexes to repair the column:
-only the runtime writers update it.
+The pointers used to live in three legacy indexes:
+`latest_settled_certificate_per_network_cf` in the state DB,
+and `latest_pending_certificate_per_network_cf` and `latest_proven_certificate_per_network_cf`
+in the pending DB.
+The fourth state DB migration step and the second pending DB migration step drop them.
+`certificate_per_network_cf`, the `(network, height)` history index, is not one of them and stays.
 
-The node opens the state DB, and so runs the step,
-before the clock, settlement, the orchestrator, and the RPC servers start.
-The first start opens the per-epoch databases of settled certificates:
-each settled network's latest epoch, for its certificate and proof,
-and one per certificate the claim scan reads,
-which can take a while for a network whose latest claim is far back.
-It also loads the nullifier tree of each settled network
-whose latest certificate carries no claim.
-The health endpoint is not bound yet while it runs,
-so relax liveness and startup probes for the first start:
-a probe that kills it makes every restart run the whole backfill again.
-Opening a database that holds certificates without the pending database and the epoch store
-panics in the migration step, so the step can never be recorded with an empty column by mistake.
-The first open by a binary with this step logs a migration-framework warning
-that it drops the existing column, even on a fresh database: this is expected.
+Nothing reads those indexes any more, so the two databases are opened and migrated independently.
+The node opens the state DB first, so that a state DB it refuses (see the next section)
+leaves the pending indexes in place.
+A step is recorded only once it has finished, and a drop tolerates a column family that is already gone:
+if the node stops in the middle of a drop, the next start finishes it.
 
-For each network in the legacy indexes:
+Rollback: once a drop step is recorded,
+a binary that declares fewer migration steps refuses to open the database.
+An interrupted drop may already have removed an index before its step is recorded,
+so rolling the binary back is not safe at that point either.
+The only way back is to restore the state and pending backups taken before the upgrade, as a pair,
+together with the epoch databases of that moment.
+Backup rotation soon deletes the pre-upgrade backups, so copy them aside before upgrading.
 
-- A pending or proven pointer belongs to the network it is stored under;
-  the network id repeated in a proven value is not trusted.
-  A pointer whose header is missing, belongs to another network,
-  or sits at another height is skipped with a warning.
-- The settled row is rebuilt with its claim.
-  The latest settled certificate's own claim is used when it has one.
-  Otherwise a stored empty nullifier tree proves that no claim was ever settled,
-  so no history is read.
-  Otherwise, including when no tree is stored because the network last settled
-  before local state was persisted, the settled history is scanned backwards,
-  one epoch per certificate, until a certificate with an imported bridge exit.
-- The network type comes from the latest settled certificate, read from its epoch:
-  a network can change type, and only settlement shows a type L1 accepted.
-  A network that never settled gets no type.
-- The settled row always stores the settled certificate's local exit root.
-  Its pessimistic root stays unset when the proof is gone
-  or the current codec cannot decode it,
-  and its leaf count stays unset when no exit tree is stored
-  or the stored one already moved past the settled root.
+### Network info migration step
 
-The settled pointer and claim history are checked strictly.
-A settled pointer whose header is missing or does not match,
-a settled certificate without an epoch assignment, missing from its epoch, or replaced there,
-a malformed nullifier tree, an unreadable epoch or local exit tree,
-or a gap in the history the scan reads fails the migration,
-and the node does not start.
-The previous binary still opens the database after a failed backfill,
-so redeploying it is the immediate recovery.
-Then fix the data offline, or restore the state and pending backups as a pair,
-and restart.
+The third state DB migration step creates `network_info_cf`.
+Releases that still had the legacy indexes, starting with 0.6.4-rc.1,
+also filled the column from them in that step, exactly once.
+Every environment has run that backfill, so its code is gone:
+after the step is recorded, only the runtime writers update the column.
 
-Once recorded, the step is not reversible.
-A binary that declares fewer migration steps refuses to open the database,
-so rolling back needs a pre-upgrade backup.
-Backup rotation soon deletes the pre-upgrade backups,
-so copy them aside before upgrading.
+A state DB that holds certificates and has not recorded that step cannot be filled by this version.
+Starting on it with an empty column would report every network as having no certificate,
+so the step fails instead and the node does not start.
+This happens with a state DB, or a state backup, last written by a release older than 0.6.4-rc.1.
+Neither database has been changed at that point:
+start the storage once with a release that has the backfill, then upgrade again.
+A state DB without any certificate has nothing to fill and opens normally.

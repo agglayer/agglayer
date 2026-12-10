@@ -163,24 +163,17 @@ impl<S> AsyncStateReaderExt for S where S: StateReader + ?Sized + 'static {}
 
 /// Async access to complete state-store write operations.
 pub trait AsyncStateWriterExt: StateWriter + 'static {
-    fn set_latest_proven_certificate_async<P: PendingCertificateWriter + 'static>(
+    fn set_latest_proven_certificate_async(
         self: &Arc<Self>,
-        pending: Arc<P>,
         network_id: NetworkId,
-        height: Height,
         certificate_id: CertificateId,
-    ) -> impl Future<Output = eyre::Result<()>> + Send + 'static
-    where
-        Self: Sized,
-    {
+    ) -> impl Future<Output = Result<(), Error>> + Send + 'static {
         let state = Arc::clone(self);
         async move {
             spawn_blocking_in_current_span(move || {
-                super::certificate_updater::set_proven(
-                    pending.as_ref(),
+                StateWriter::set_latest_proven_certificate_pointer(
                     state.as_ref(),
                     network_id,
-                    height,
                     certificate_id,
                 )
             })
