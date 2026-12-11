@@ -1550,7 +1550,10 @@ impl<
                             );
                         }
                         // Nothing to replace (none pending, or dropped from the
-                        // mempool): re-broadcast at base fees.
+                        // mempool): re-broadcast at base fees. While fees
+                        // exceed the ceiling, this can rebuild the dropped tx
+                        // byte for byte; the shared hash then resolves to the
+                        // first recorded attempt, which is harmless.
                         (
                             self.resolve_base_gas_params(&estimate),
                             SettlementAttemptKind::Replacement,
