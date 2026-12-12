@@ -3,7 +3,7 @@ use std::{panic::AssertUnwindSafe, sync::Arc};
 use agglayer_certificate_orchestrator::{CertificationError, Certifier, CertifierOutput};
 use agglayer_config::Config;
 use agglayer_contracts::{aggchain::AggchainContract, RollupContract};
-use agglayer_sp1::{AcceptancePolicy, ProofError, ProofExt as _};
+use agglayer_sp1::{AcceptancePolicy, ProofError, ProofExt as _, ProofMode};
 use agglayer_storage::stores::{
     async_api::{AsyncPendingCertificateReaderExt, AsyncPendingCertificateWriterExt},
     PendingCertificateReader, PendingCertificateWriter,
@@ -108,6 +108,34 @@ impl<PendingStore, L1Rpc> CertifierClient<PendingStore, L1Rpc> {
         }))
         .await
         .context("Failed verifying sp1 proof")??)
+    }
+
+    /// A valid proof is not enough: it must be in the requested mode, and it
+    /// must commit to the same public values as the local execution.
+    fn check_proof_matches_local_execution(
+        proof: &SP1ProofWithPublicValues,
+        expected_mode: ProofMode,
+        local_execution: PessimisticProofOutput,
+    ) -> Result<(), CertificationError> {
+        let got = ProofMode::from(&proof.proof);
+        if got != expected_mode {
+            return Err(CertificationError::UnexpectedProofMode {
+                expected: expected_mode,
+                got,
+            });
+        }
+
+        let prover: PessimisticProofOutput = PessimisticProofOutput::bincode_codec()
+            .deserialize(proof.public_values.as_slice())
+            .map_err(|source| CertificationError::DeserializeProverPublicValues { source })?;
+        if prover != local_execution {
+            return Err(CertificationError::MismatchProverPublicValues {
+                local_execution: Box::new(local_execution),
+                prover: Box::new(prover),
+            });
+        }
+
+        Ok(())
     }
 }
 
@@ -304,6 +332,10 @@ where
             stdin,
             proof_type: prover_executor::ProofType::Plonk,
         };
+        let expected_mode = match request.proof_type {
+            prover_executor::ProofType::Plonk => ProofMode::Plonk,
+            prover_executor::ProofType::Stark => ProofMode::Compressed,
+        };
         info!("Sending the Proof generation request to the agglayer-prover service...");
         // Check if fail points are active and log warnings
         if fail::eval(
@@ -354,6 +386,13 @@ where
                 Err(error) => Err(CertificationError::Other(error)),
             }
         } else {
+            Self::check_proof_matches_local_execution(
+                proof_to_verify,
+                expected_mode,
+                pv_sp1_execute,
+            )
+            .inspect_err(|error| error!(?error, "Rejected the verified proof from the prover"))?;
+
             info!("Successfully generated and verified the p-proof!");
 
             // TODO: Check if the key already exists

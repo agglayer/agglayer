@@ -43,6 +43,7 @@ agglayer-test-suite = { workspace = true, optional = true }
 agglayer-types.workspace = true
 agglayer-utils.workspace = true
 agglayer-settlement-service.workspace = true
+agglayer-sp1.workspace = true
 pessimistic-proof.workspace = true
 
 [dev-dependencies]
