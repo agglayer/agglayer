@@ -2453,15 +2453,31 @@ async fn build_next_attempt_with_nonce_bumps_fees_over_previous_attempt() {
 }
 
 #[tokio::test]
-async fn build_next_attempt_with_nonce_returns_none_at_ceiling() {
-    let anvil = Anvil::new().spawn();
+async fn build_next_attempt_with_nonce_at_ceiling_waits_until_nonce_is_free() {
+    use alloy::{consensus::Transaction as _, providers::ext::AnvilApi as _};
+
+    // No auto-mining: the sent tx stays pending in the mempool.
+    let anvil = Anvil::new().arg("--no-mining").spawn();
     let signer: PrivateKeySigner = anvil.keys()[0].clone().into();
     let wallet_address = signer.address();
     let provider = ProviderBuilder::new()
         .wallet(EthereumWallet::from(signer))
         .connect_http(anvil.endpoint_url());
 
-    let nonce = Nonce(4);
+    // A tx holds the nonce in the mempool, but not the newest attempt
+    // recorded below (as when the task stops between saving an attempt and
+    // broadcasting it).
+    let nonce = Nonce(0);
+    let request = TransactionRequest::default()
+        .to(anvil.addresses()[1])
+        .nonce(nonce.0)
+        .max_fee_per_gas(30_000_000_000)
+        .max_priority_fee_per_gas(1_000_000_000);
+    let _ = provider
+        .send_transaction(request)
+        .await
+        .expect("send transaction");
+
     let previous = SettlementAttempt {
         sender_wallet: wallet_address.into(),
         nonce,
@@ -2481,9 +2497,8 @@ async fn build_next_attempt_with_nonce_returns_none_at_ceiling() {
         )]),
     )]);
 
-    // The sole attempt is still pending (`result: None` above): a live tx
-    // sits in the mempool, and the ceilings are pinned to its fees, so no
-    // strict bump is possible and waiting (not re-broadcasting) is correct.
+    // The sole attempt is still pending (`result: None` above), and the
+    // ceilings are pinned to its fees, so no strict bump is possible.
     let config = SettlementTransactionConfig {
         max_fee_per_gas_ceiling: 30_000_000_000,
         max_priority_fee_per_gas_ceiling: 1_000_000_000,
@@ -2501,11 +2516,28 @@ async fn build_next_attempt_with_nonce_returns_none_at_ceiling() {
         attempts,
     };
 
+    // A tx still holds the nonce: waiting on it, not re-broadcasting, is
+    // correct.
     let result = task
         .build_next_attempt_with_nonce(wallet_address, nonce)
         .await
         .expect("build should not fail");
     assert_eq!(result, None);
+
+    // Dropped from the mempool, nothing holds the nonce: re-broadcast on it at
+    // base fees.
+    task.provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("drop transactions");
+    let (_, attempt_kind, envelope) = task
+        .build_next_attempt_with_nonce(wallet_address, nonce)
+        .await
+        .expect("build should not fail")
+        .expect("a replacement once the nonce is free");
+    assert_eq!(attempt_kind, SettlementAttemptKind::Replacement);
+    assert_eq!(envelope.nonce(), nonce.0);
+    assert!(envelope.max_fee_per_gas() < 30_000_000_000);
 }
 
 #[tokio::test]

@@ -696,7 +696,7 @@ impl<
                         "building next settlement attempt for wallet {wallet} / nonce {nonce}",
                     ) else {
                         continue 'nonces; // ceiling reached; keep waiting on
-                                          // the existing attempt
+                                          // the tx holding the nonce
                     };
                     if let Some(run_result) = self
                         .save_attempt_to_db_and_submit_to_l1(
@@ -1478,11 +1478,13 @@ impl<
     ///
     /// When a prior attempt for the nonce is still pending (a live tx in the
     /// mempool), this bumps gas over that nonce's most recent *pending* attempt
-    /// (errored attempts never reached the mempool, so they are ignored) and
-    /// returns `Ok(None)` if the configured ceiling prevents a strict,
-    /// node-acceptable bump — the caller then keeps waiting on the
-    /// already-submitted ceiling-priced attempt rather than broadcasting an
-    /// underpriced replacement.
+    /// (errored attempts never reached the mempool, so they are ignored). If
+    /// the configured ceiling prevents a strict, node-acceptable bump, it
+    /// returns `Ok(None)` while L1 still holds a tx for the nonce, pending or
+    /// mined, whichever tx it is: the caller then keeps waiting on that
+    /// tx rather than broadcasting an underpriced replacement. If L1 holds
+    /// none (the attempt was dropped from the mempool), there is nothing to
+    /// replace, so it re-broadcasts as below.
     ///
     /// When no attempt is pending (every prior attempt errored on broadcast, so
     /// there is nothing in the mempool to replace), it re-broadcasts on the
@@ -1504,41 +1506,58 @@ impl<
         // freshly-resolved fees rather than bumping over a prior attempt (which
         // could otherwise stall forever once those fees reach the ceiling).
         let live_tx_fees = self.latest_pending_attempt_fees_for_nonce(wallet, nonce);
-        // Reported alongside the attempt so the metric cannot disagree with the
-        // transaction actually built: both follow from this one read.
-        let attempt_kind = match live_tx_fees {
-            Some(_) => SettlementAttemptKind::GasBump,
-            None => SettlementAttemptKind::Replacement,
-        };
         let mut retry_policy = BuildRetryPolicy::new();
 
         crate::utils::retry_callback_until_success(
             &self.tx_config.retry_on_transient_failure,
             &self.control.cancellation_token,
             || async {
-                // The nonce is fixed; only chain id and the fee estimate are
-                // read, concurrently, to keep each (retried) build to one
-                // round-trip.
+                // The nonce is fixed; chain id and the fee estimate are read
+                // concurrently. Only a blocked bump needs one more read.
                 let (chain_id, estimate) = tokio::try_join!(
                     self.provider.get_chain_id().into_future(),
                     self.provider.estimate_eip1559_fees().into_future(),
                 )?;
-                let gas = match live_tx_fees {
-                    Some((previous_max_fee_per_gas, previous_max_priority_fee_per_gas)) => {
-                        // Out-bid the live tx; impossible once it sits at the
-                        // ceiling.
-                        let Some(gas) = self.bump_gas_params(
-                            previous_max_fee_per_gas,
-                            previous_max_priority_fee_per_gas,
-                            &estimate,
-                        ) else {
-                            return Ok(None);
-                        };
-                        gas
-                    }
+                // Out-bid the live tx; impossible once it sits at the ceiling.
+                let bump = live_tx_fees.and_then(|(max_fee_per_gas, max_priority_fee_per_gas)| {
+                    self.bump_gas_params(max_fee_per_gas, max_priority_fee_per_gas, &estimate)
+                });
+                // The attempt kind is reported alongside the attempt, so the
+                // metric cannot disagree with the transaction actually built.
+                let (gas, attempt_kind) = match bump {
+                    Some(gas) => (gas, SettlementAttemptKind::GasBump),
                     None => {
-                        // Nothing live to replace: re-broadcast at base fees.
-                        self.resolve_base_gas_params(&estimate)
+                        if let Some((previous_max_fee_per_gas, _)) = live_tx_fees {
+                            // At the ceiling: wait while a tx still holds the
+                            // nonce on L1, whichever tx it is.
+                            if crate::utils::tx_on_l1_for_nonce(
+                                self.provider.as_ref(),
+                                wallet,
+                                nonce,
+                            )
+                            .await?
+                            .is_some()
+                            {
+                                return Ok(None);
+                            }
+                            warn!(
+                                task_id = ?self.id,
+                                %wallet,
+                                %nonce,
+                                previous_max_fee_per_gas,
+                                "Fee ceiling blocks a bump and the L1 RPC found no tx for \
+                                 this nonce, building a replacement at current fees"
+                            );
+                        }
+                        // Nothing to replace (none pending, or dropped from the
+                        // mempool): re-broadcast at base fees. While fees
+                        // exceed the ceiling, this can rebuild the dropped tx
+                        // byte for byte; the shared hash then resolves to the
+                        // first recorded attempt, which is harmless.
+                        (
+                            self.resolve_base_gas_params(&estimate),
+                            SettlementAttemptKind::Replacement,
+                        )
                     }
                 };
                 let tx = self.build_attempt(wallet, nonce, chain_id, gas).await?;
