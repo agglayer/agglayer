@@ -5,7 +5,6 @@ use crate::{
         certificate_id_per_settlement_job_id::CertificateIdPerSettlementJobIdColumn,
         certificate_per_network::CertificatePerNetworkColumn,
         disabled_networks::DisabledNetworksColumn,
-        latest_settled_certificate_per_network::LatestSettledCertificatePerNetworkColumn,
         local_exit_tree_per_network::LocalExitTreePerNetworkColumn, metadata::MetadataColumn,
         network_info::NetworkInfoColumn, nullifier_tree_per_network::NullifierTreePerNetworkColumn,
         settlement_attempt_per_wallet::SettlementAttemptPerWalletColumn,
@@ -13,6 +12,7 @@ use crate::{
         settlement_attempts::SettlementAttemptsColumn,
         settlement_job_id_per_certificate_id::SettlementJobIdPerCertificateIdColumn,
         settlement_job_results::SettlementJobResultsColumn, settlement_jobs::SettlementJobsColumn,
+        LATEST_SETTLED_CERTIFICATE_PER_NETWORK_CF,
     },
     schema::ColumnDescriptor,
 };
@@ -28,7 +28,7 @@ use crate::{
 pub const STATE_DB_V0: &[ColumnDescriptor] = &[
     ColumnDescriptor::new::<CertificateHeaderColumn>(),
     ColumnDescriptor::new::<CertificatePerNetworkColumn>(),
-    ColumnDescriptor::new::<LatestSettledCertificatePerNetworkColumn>(),
+    ColumnDescriptor::dropped(LATEST_SETTLED_CERTIFICATE_PER_NETWORK_CF),
     ColumnDescriptor::new::<MetadataColumn>(),
     ColumnDescriptor::new::<LocalExitTreePerNetworkColumn>(),
     ColumnDescriptor::new::<BalanceTreePerNetworkColumn>(),
@@ -52,11 +52,16 @@ pub const STATE_DB_V2_ADDED_CFS: &[ColumnDescriptor] = &[
     ColumnDescriptor::new::<CertificateIdPerSettlementJobIdColumn>(),
 ];
 
-/// CFs recreated by the third migration, which backfills them from the
-/// latest certificate indexes. Rows written before that step may vouch for a
-/// settled certificate without the claim history behind it.
+/// CFs recreated by the third migration. Earlier releases backfilled
+/// them there from the latest certificate indexes.
 pub const STATE_DB_V3_RESET_CFS: &[ColumnDescriptor] =
     &[ColumnDescriptor::new::<NetworkInfoColumn>()];
+
+/// The legacy latest-settled index, dropped by the fourth migration. The
+/// network info column holds the settled pointer.
+pub const STATE_DB_V4_DROPPED_CFS: &[ColumnDescriptor] = &[ColumnDescriptor::dropped(
+    LATEST_SETTLED_CERTIFICATE_PER_NETWORK_CF,
+)];
 
 /// Definitions for the column families in the state storage. The
 /// authoritative target schema: `init_db` ensures every CF listed here
@@ -65,7 +70,6 @@ pub const STATE_DB_V3_RESET_CFS: &[ColumnDescriptor] =
 pub const STATE_DB: &[ColumnDescriptor] = &[
     ColumnDescriptor::new::<CertificateHeaderColumn>(),
     ColumnDescriptor::new::<CertificatePerNetworkColumn>(),
-    ColumnDescriptor::new::<LatestSettledCertificatePerNetworkColumn>(),
     ColumnDescriptor::new::<MetadataColumn>(),
     ColumnDescriptor::new::<LocalExitTreePerNetworkColumn>(),
     ColumnDescriptor::new::<BalanceTreePerNetworkColumn>(),

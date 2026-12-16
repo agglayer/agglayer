@@ -130,7 +130,7 @@ impl TestContext {
         let config = Arc::new(config);
 
         // Create the databases using the provided paths in the config
-        let state_db = Arc::new(StateStore::init_db(&config.storage.state_db_path, None).unwrap());
+        let state_db = Arc::new(StateStore::init_db(&config.storage.state_db_path).unwrap());
         let pending_db = Arc::new(PendingStore::init_db(&config.storage.pending_db_path).unwrap());
         let debug_db = Arc::new(DebugStore::init_db(&config.storage.debug_db_path).unwrap());
 
@@ -139,12 +139,9 @@ impl TestContext {
         let state_store = Arc::new(StateStore::new_with_metrics(
             state_db,
             BackupClient::noop(),
-            network_metrics.clone(),
+            network_metrics,
         ));
-        let pending_store = Arc::new(PendingStore::new_with_metrics(
-            pending_db,
-            network_metrics.clone(),
-        ));
+        let pending_store = Arc::new(PendingStore::new(pending_db));
         let debug_store = if config.debug_mode {
             Arc::new(DebugStore::new(debug_db))
         } else {
@@ -193,7 +190,6 @@ impl TestContext {
             debug_store.clone(),
             config.clone(),
             settlement_service,
-            network_metrics,
         )
         .start()
         .await
@@ -275,7 +271,7 @@ impl TestContext {
     pub async fn new_raw_rpc_with_config(config: Config) -> RawRpcContext {
         let config = Arc::new(config);
 
-        let state_db = Arc::new(StateStore::init_db(&config.storage.state_db_path, None).unwrap());
+        let state_db = Arc::new(StateStore::init_db(&config.storage.state_db_path).unwrap());
         let pending_db = Arc::new(PendingStore::init_db(&config.storage.pending_db_path).unwrap());
         let debug_db = Arc::new(DebugStore::init_db(&config.storage.debug_db_path).unwrap());
 

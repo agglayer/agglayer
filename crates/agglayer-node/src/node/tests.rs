@@ -3,16 +3,14 @@ use std::{sync::Arc, time::Duration};
 use agglayer_config::{epoch::TimeClockConfig, Config, Epoch};
 use agglayer_storage::{
     backup::BackupClient,
-    columns::latest_settled_certificate_per_network::{
-        LatestSettledCertificatePerNetworkColumn, SettledCertificate,
+    storage::DBOpenError,
+    stores::{state::StateStore, StateReader as _},
+    tests::{
+        init_pending_db_before_legacy_index_removal, init_state_db_before_legacy_index_removal,
+        init_state_db_before_network_info_backfill, TempDBDir,
     },
-    stores::{pending::PendingStore, state::StateStore, PendingCertificateWriter as _},
-    tests::{init_state_db_before_network_info_backfill, TempDBDir},
 };
-use agglayer_types::{
-    Certificate, CertificateId, CertificateIndex, CertificateStatus, Digest, EpochNumber, Height,
-    NetworkId,
-};
+use agglayer_types::{Certificate, CertificateStatus, Height, NetworkId};
 use tokio_util::sync::CancellationToken;
 
 use super::Node;
@@ -43,73 +41,91 @@ async fn start(config: Config) -> eyre::Report {
     error
 }
 
-/// The first start of the current binary fills network info from the latest
-/// certificate indexes of a database written by an older build.
+/// A state database of `certificate`, pending, opened by `init`.
+fn seed_state(
+    config: &Config,
+    init: fn(&std::path::Path) -> Result<agglayer_storage::storage::DB, DBOpenError>,
+    certificate: &Certificate,
+) {
+    StateStore::new(
+        Arc::new(init(&config.storage.state_db_path).unwrap()),
+        BackupClient::noop(),
+    )
+    .insert_certificate_header(certificate, CertificateStatus::Pending)
+    .unwrap();
+}
+
+/// The first start of the current binary on databases that still have the
+/// legacy latest-certificate indexes drops them and keeps the certificates.
 #[test_log::test(tokio::test)]
-async fn first_start_backfills_network_info() {
+async fn first_start_drops_the_legacy_indexes() {
     let tmp = TempDBDir::new();
     let config = config(&tmp);
     let certificate = Certificate::new_for_test(NetworkId::new(1), Height::ZERO);
-    {
-        let state = StateStore::new(
-            Arc::new(
-                init_state_db_before_network_info_backfill(&config.storage.state_db_path).unwrap(),
-            ),
-            BackupClient::noop(),
-        );
-        state
-            .insert_certificate_header(&certificate, CertificateStatus::Pending)
-            .unwrap();
-        PendingStore::new_with_path(&config.storage.pending_db_path)
-            .unwrap()
-            .insert_pending_certificate(certificate.network_id, certificate.height, &certificate)
-            .unwrap();
-    }
+    seed_state(
+        &config,
+        init_state_db_before_legacy_index_removal,
+        &certificate,
+    );
+    drop(init_pending_db_before_legacy_index_removal(&config.storage.pending_db_path).unwrap());
 
-    let state_db_path = config.storage.state_db_path.clone();
+    let (state_db_path, pending_db_path) = (
+        config.storage.state_db_path.clone(),
+        config.storage.pending_db_path.clone(),
+    );
     let error = start(config).await;
     assert!(
         !error
             .chain()
             .any(|cause| cause.to_string().contains("network info")),
-        "the backfill must succeed: {error:?}"
+        "storage must open: {error:?}"
     );
 
+    // Both drops are recorded: the builds that still had the indexes refuse
+    // the databases.
+    assert!(matches!(
+        init_state_db_before_legacy_index_removal(&state_db_path),
+        Err(DBOpenError::FewerStepsDeclared { .. })
+    ));
+    assert!(matches!(
+        init_pending_db_before_legacy_index_removal(&pending_db_path),
+        Err(DBOpenError::FewerStepsDeclared { .. })
+    ));
     let state = StateStore::new_with_path(&state_db_path, BackupClient::noop()).unwrap();
-    assert_eq!(
-        state
-            .get_latest_pending_certificate_id(certificate.network_id)
-            .unwrap(),
-        Some(certificate.hash())
-    );
+    assert!(state
+        .get_certificate_header(&certificate.hash())
+        .unwrap()
+        .is_some());
 }
 
-/// A failed backfill stops startup while opening storage, before the clock,
+/// A state database with certificates whose network info was never
+/// backfilled stops startup while opening storage, before the clock,
 /// settlement, the orchestrator, and the RPC servers.
 #[test_log::test(tokio::test)]
-async fn failed_backfill_stops_startup_at_storage() {
+async fn state_without_backfilled_network_info_stops_startup_at_storage() {
     let tmp = TempDBDir::new();
     let config = config(&tmp);
-    // A settled pointer to a certificate without a header.
-    init_state_db_before_network_info_backfill(&config.storage.state_db_path)
-        .unwrap()
-        .put::<LatestSettledCertificatePerNetworkColumn>(
-            &NetworkId::new(1),
-            &SettledCertificate(
-                CertificateId::new(Digest([1; 32])),
-                Height::ZERO,
-                EpochNumber::ZERO,
-                CertificateIndex::ZERO,
-            ),
-        )
-        .unwrap();
+    let certificate = Certificate::new_for_test(NetworkId::new(1), Height::ZERO);
+    seed_state(
+        &config,
+        init_state_db_before_network_info_backfill,
+        &certificate,
+    );
+    drop(init_pending_db_before_legacy_index_removal(&config.storage.pending_db_path).unwrap());
+    let (state_db_path, pending_db_path) = (
+        config.storage.state_db_path.clone(),
+        config.storage.pending_db_path.clone(),
+    );
 
     let error = start(config).await;
 
     assert!(
         error
             .chain()
-            .any(|cause| cause.to_string().contains("has no header")),
+            .any(|cause| cause.to_string().contains("never backfilled")),
         "unexpected error: {error:?}"
     );
+    // Both databases are left as they were, for a release with the backfill.
+    drop(init_state_db_before_network_info_backfill(&state_db_path).unwrap());
+    drop(init_pending_db_before_legacy_index_removal(&pending_db_path).unwrap());
 }

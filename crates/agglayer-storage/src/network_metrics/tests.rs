@@ -14,23 +14,18 @@ use crate::{
     backup::BackupClient,
     storage::DB,
     stores::{
-        certificate_updater::{set_pending, set_proven, submit},
-        pending::PendingStore,
-        state::StateStore,
-        NetworkSettlement, PendingCertificateWriter as _, StateWriter as _,
+        pending::PendingStore, state::StateStore, NetworkSettlement, StateWriter as _,
         UpdateEvenIfAlreadyPresent, UpdateStatusToCandidate,
     },
     tests::TempDBDir,
 };
 
 /// A settlement of `certificate_id` at `height`: these tests only read the
-/// cursor height.
+/// height.
 fn settlement(certificate_id: CertificateId, height: Height) -> NetworkSettlement {
     NetworkSettlement {
         certificate_id,
         height,
-        epoch_number: EpochNumber::ZERO,
-        certificate_index: CertificateIndex::ZERO,
         new_pp_root: Digest::ZERO,
         new_local_exit_root: Digest::ZERO.into(),
         settled_let_leaf_count: 0,
@@ -48,8 +43,7 @@ fn network_metrics() -> (Registry, NetworkMetrics) {
 fn stores(metrics: &NetworkMetrics) -> (TempDBDir, TempDBDir, PendingStore, StateStore) {
     let pending_dir = TempDBDir::new();
     let state_dir = TempDBDir::new();
-    let pending =
-        PendingStore::new_with_path_and_metrics(&pending_dir.path, metrics.clone()).unwrap();
+    let pending = PendingStore::new_with_path(&pending_dir.path).unwrap();
     let state = StateStore::new_with_path_and_metrics(
         &state_dir.path,
         BackupClient::noop(),
@@ -167,15 +161,15 @@ fn duplicate_registration_is_rejected() {
 #[test]
 fn store_mutations_update_gauges_after_each_successful_write() {
     let (registry, metrics) = network_metrics();
-    let (_pending_dir, _state_dir, pending, state) = stores(&metrics);
+    let (_pending_dir, _state_dir, _pending, state) = stores(&metrics);
     let network = NetworkId::new(1);
     let certificate = Certificate::new_for_test(network, Height::ZERO);
     let certificate_id = certificate.hash();
 
     // Height zero is a real exported value; no header yet means no error
     // series, not a zero placeholder.
-    pending
-        .insert_pending_certificate(network, Height::ZERO, &certificate)
+    state
+        .set_latest_pending_certificate_pointer(network, Height::ZERO, certificate.hash())
         .unwrap();
     assert_eq!(height_of(&registry, 1, "pending"), Some(0));
     assert_eq!(error_of(&registry, 1), None);
@@ -220,8 +214,8 @@ fn store_mutations_update_gauges_after_each_successful_write() {
         .unwrap();
     assert_eq!(error_of(&registry, 1), Some(0));
 
-    pending
-        .set_latest_proven_certificate_per_network(&network, &Height::ZERO, &certificate_id)
+    state
+        .set_latest_proven_certificate_pointer(network, certificate_id)
         .unwrap();
     assert_eq!(height_of(&registry, 1, "proven"), Some(0));
 
@@ -242,13 +236,13 @@ fn store_mutations_update_gauges_after_each_successful_write() {
 #[test]
 fn header_writes_for_non_current_certificates_leave_the_error_gauge() {
     let (registry, metrics) = network_metrics();
-    let (_pending_dir, _state_dir, pending, state) = stores(&metrics);
+    let (_pending_dir, _state_dir, _pending, state) = stores(&metrics);
     let network = NetworkId::new(1);
     let current = Certificate::new_for_test(network, Height::ZERO);
     let other = Certificate::new_for_test(network, Height::new(1));
 
-    pending
-        .insert_pending_certificate(network, Height::ZERO, &current)
+    state
+        .set_latest_pending_certificate_pointer(network, Height::ZERO, current.hash())
         .unwrap();
     state
         .insert_certificate_header(&current, CertificateStatus::Pending)
@@ -273,12 +267,12 @@ fn header_writes_for_non_current_certificates_leave_the_error_gauge() {
 #[test]
 fn headerless_pointer_omits_error_series_until_the_header_commits() {
     let (registry, metrics) = network_metrics();
-    let (_pending_dir, _state_dir, pending, state) = stores(&metrics);
+    let (_pending_dir, _state_dir, _pending, state) = stores(&metrics);
     let network = NetworkId::new(2);
     let certificate = Certificate::new_for_test(network, Height::new(4));
 
-    pending
-        .set_latest_pending_certificate_per_network(&network, &Height::new(4), &certificate.hash())
+    state
+        .set_latest_pending_certificate_pointer(network, Height::new(4), certificate.hash())
         .unwrap();
     assert_eq!(height_of(&registry, 2, "pending"), Some(4));
     assert_eq!(error_of(&registry, 2), None);
@@ -292,12 +286,12 @@ fn headerless_pointer_omits_error_series_until_the_header_commits() {
 #[test]
 fn new_pending_pointer_clears_the_stale_error_series() {
     let (registry, metrics) = network_metrics();
-    let (_pending_dir, _state_dir, pending, state) = stores(&metrics);
+    let (_pending_dir, _state_dir, _pending, state) = stores(&metrics);
     let network = NetworkId::new(1);
     let errored = Certificate::new_for_test(network, Height::ZERO);
 
-    pending
-        .insert_pending_certificate(network, Height::ZERO, &errored)
+    state
+        .set_latest_pending_certificate_pointer(network, Height::ZERO, errored.hash())
         .unwrap();
     state
         .insert_certificate_header(&errored, in_error_status())
@@ -307,11 +301,11 @@ fn new_pending_pointer_clears_the_stale_error_series() {
     // The next pointer has no header yet: the previous certificate's error
     // flag no longer describes the latest certificate, so the series must
     // disappear rather than keep the stale value.
-    pending
-        .set_latest_pending_certificate_per_network(
-            &network,
-            &Height::new(1),
-            &CertificateId::new([7; 32].into()),
+    state
+        .set_latest_pending_certificate_pointer(
+            network,
+            Height::new(1),
+            CertificateId::new([7; 32].into()),
         )
         .unwrap();
     assert_eq!(height_of(&registry, 1, "pending"), Some(1));
@@ -334,8 +328,7 @@ fn heights_beyond_the_gauge_range_saturate_and_warn_at_hydration() {
 
     {
         let (registry, metrics) = network_metrics();
-        let pending =
-            PendingStore::new_with_path_and_metrics(&pending_dir.path, metrics.clone()).unwrap();
+        let pending = PendingStore::new_with_path(&pending_dir.path).unwrap();
         let state = StateStore::new_with_path_and_metrics(
             &state_dir.path,
             BackupClient::noop(),
@@ -351,8 +344,12 @@ fn heights_beyond_the_gauge_range_saturate_and_warn_at_hydration() {
         // exported gauge saturates, and no write logs.
         let warnings = WarningCounter::default();
         warnings.observe(|| {
-            set_pending(&pending, &state, network, oversized, certificate_id).unwrap();
-            set_proven(&pending, &state, network, oversized, certificate_id).unwrap();
+            state
+                .set_latest_pending_certificate_pointer(network, oversized, certificate_id)
+                .unwrap();
+            state
+                .set_latest_proven_certificate_pointer(network, certificate_id)
+                .unwrap();
             state
                 .set_latest_settled_certificate_for_network(
                     &network,
@@ -361,23 +358,21 @@ fn heights_beyond_the_gauge_range_saturate_and_warn_at_hydration() {
                 .unwrap();
         });
         assert_eq!(
-            pending
-                .get_latest_pending_certificate_for_network(&network)
-                .unwrap(),
-            Some((certificate_id, oversized))
+            state.get_latest_pending_height(network).unwrap(),
+            Some(oversized)
         );
         for stage in ["pending", "proven", "settled"] {
             assert!(height_is_saturated(&registry, 84_803_420, stage), "{stage}");
         }
         assert_eq!(warnings.count(), 0);
 
-        submit(&pending, &state, &healthy, &CertificateStatus::Pending).unwrap();
+        state
+            .submit_certificate(&pending, &healthy, &CertificateStatus::Pending)
+            .unwrap();
     }
 
     // Restart: hydration used to abort node startup on the stored pointer.
     let (registry, metrics) = network_metrics();
-    let pending =
-        PendingStore::new_with_path_and_metrics(&pending_dir.path, metrics.clone()).unwrap();
     let state = StateStore::new_with_path_and_metrics(
         &state_dir.path,
         BackupClient::noop(),
@@ -395,12 +390,8 @@ fn heights_beyond_the_gauge_range_saturate_and_warn_at_hydration() {
 
     // Only hydration reports: a later oversized write stays silent.
     warnings.observe(|| {
-        pending
-            .set_latest_proven_certificate_per_network(
-                &network,
-                &Height::new(u64::MAX),
-                &certificate_id,
-            )
+        state
+            .set_latest_proven_certificate_pointer(network, certificate_id)
             .unwrap();
     });
     assert!(height_is_saturated(&registry, 84_803_420, "proven"));
@@ -414,9 +405,7 @@ fn hydrate_seeds_every_series_from_a_storage_snapshot() {
 
     {
         let seeding_metrics = NetworkMetrics::unregistered();
-        let pending =
-            PendingStore::new_with_path_and_metrics(&pending_dir.path, seeding_metrics.clone())
-                .unwrap();
+        let pending = PendingStore::new_with_path(&pending_dir.path).unwrap();
         let state = StateStore::new_with_path_and_metrics(
             &state_dir.path,
             BackupClient::noop(),
@@ -426,25 +415,24 @@ fn hydrate_seeds_every_series_from_a_storage_snapshot() {
 
         // Healthy network at height zero.
         let healthy = Certificate::new_for_test(NetworkId::new(1), Height::ZERO);
-        submit(&pending, &state, &healthy, &CertificateStatus::Pending).unwrap();
+        state
+            .submit_certificate(&pending, &healthy, &CertificateStatus::Pending)
+            .unwrap();
 
         // Errored network.
         let errored = Certificate::new_for_test(NetworkId::new(2), Height::new(5));
-        submit(&pending, &state, &errored, &in_error_status()).unwrap();
+        state
+            .submit_certificate(&pending, &errored, &in_error_status())
+            .unwrap();
 
         // Proven-only and settled-only networks.
         let proven = Certificate::new_for_test(NetworkId::new(4), Height::new(3));
         state
             .insert_certificate_header(&proven, CertificateStatus::Proven)
             .unwrap();
-        set_proven(
-            &pending,
-            &state,
-            NetworkId::new(4),
-            Height::new(3),
-            proven.hash(),
-        )
-        .unwrap();
+        state
+            .set_latest_proven_certificate_pointer(NetworkId::new(4), proven.hash())
+            .unwrap();
         let settled = Certificate::new_for_test(NetworkId::new(5), Height::new(9));
         state
             .insert_certificate_header(&settled, CertificateStatus::Settled)
@@ -515,7 +503,9 @@ fn hydrate_leaves_out_a_network_whose_pointer_has_no_header() {
     let (registry, metrics) = network_metrics();
     let (_pending_dir, _state_dir, pending, state) = stores(&metrics);
     let healthy = Certificate::new_for_test(NetworkId::new(1), Height::new(2));
-    submit(&pending, &state, &healthy, &CertificateStatus::Pending).unwrap();
+    state
+        .submit_certificate(&pending, &healthy, &CertificateStatus::Pending)
+        .unwrap();
     state
         .set_latest_pending_certificate_pointer(
             NetworkId::new(3),
@@ -538,17 +528,16 @@ fn failed_writes_leave_gauges_unchanged() {
     let certificate = Certificate::new_for_test(network, Height::ZERO);
     let certificate_id = certificate.hash();
 
+    let pending = PendingStore::new_with_path(&pending_dir.path).unwrap();
     {
-        let pending =
-            PendingStore::new_with_path_and_metrics(&pending_dir.path, metrics.clone()).unwrap();
         let state = StateStore::new_with_path_and_metrics(
             &state_dir.path,
             BackupClient::noop(),
             metrics.clone(),
         )
         .unwrap();
-        pending
-            .insert_pending_certificate(network, Height::ZERO, &certificate)
+        state
+            .set_latest_pending_certificate_pointer(network, Height::ZERO, certificate.hash())
             .unwrap();
         state
             .insert_certificate_header(&certificate, CertificateStatus::Pending)
@@ -562,19 +551,8 @@ fn failed_writes_leave_gauges_unchanged() {
     }
     let body_before = gather(&registry);
 
-    // Reopen both databases read-only: every mutation now fails at the
-    // RocksDB layer, after the shared guard is taken but before any gauge
-    // update.
-    let pending = PendingStore::new_with_metrics(
-        Arc::new(
-            DB::open_cf_readonly(
-                &pending_dir.path,
-                crate::stores::pending::cf_definitions::PENDING_DB,
-            )
-            .unwrap(),
-        ),
-        metrics.clone(),
-    );
+    // Reopen the state database read-only: every mutation now fails at the
+    // RocksDB layer, after the guard is taken but before any gauge update.
     let state = StateStore::new_with_metrics(
         Arc::new(
             DB::open_cf_readonly(
@@ -587,15 +565,22 @@ fn failed_writes_leave_gauges_unchanged() {
         metrics.clone(),
     );
 
-    assert!(pending
-        .set_latest_pending_certificate_per_network(
-            &network,
-            &Height::new(9),
-            &CertificateId::new([9; 32].into()),
+    assert!(state
+        .set_latest_pending_certificate_pointer(
+            network,
+            Height::new(9),
+            CertificateId::new([9; 32].into()),
         )
         .is_err());
-    assert!(pending
-        .set_latest_proven_certificate_per_network(&network, &Height::new(9), &certificate_id)
+    assert!(state
+        .submit_certificate(
+            &pending,
+            &Certificate::new_for_test(network, Height::new(9)),
+            &CertificateStatus::Pending,
+        )
+        .is_err());
+    assert!(state
+        .set_latest_proven_certificate_pointer(network, certificate_id)
         .is_err());
     assert!(state
         .update_certificate_header_status(&certificate_id, &in_error_status())
@@ -611,51 +596,63 @@ fn failed_writes_leave_gauges_unchanged() {
 }
 
 #[test]
-fn reconcile_pending_error_publishes_only_the_current_pointer() {
+fn pending_override_publishes_the_status_of_the_certificate_it_names() {
     let (registry, metrics) = network_metrics();
-    let (_pending_dir, _state_dir, pending, state) = stores(&metrics);
+    let (_pending_dir, _state_dir, _pending, state) = stores(&metrics);
     let network = NetworkId::new(1);
-    let stale = Certificate::new_for_test(network, Height::ZERO);
-    let current = Certificate::new_for_test(network, Height::new(1));
+    let errored = Certificate::new_for_test(network, Height::ZERO);
+    let healthy = Certificate::new_for_test(network, Height::new(1));
 
     // Headers exist before any pointer, so neither insertion publishes.
     state
-        .insert_certificate_header(&stale, in_error_status())
+        .insert_certificate_header(&errored, in_error_status())
         .unwrap();
     state
-        .insert_certificate_header(&current, CertificateStatus::Pending)
-        .unwrap();
-    set_pending(&pending, &state, network, Height::ZERO, stale.hash()).unwrap();
-    set_pending(&pending, &state, network, Height::new(1), current.hash()).unwrap();
-
-    // The pointer moved on: reconciling the stale certificate must not
-    // resurrect its error status.
-    metrics
-        .reconcile_pending_error(&state, network, stale.hash())
+        .insert_certificate_header(&healthy, CertificateStatus::Pending)
         .unwrap();
     assert_eq!(error_of(&registry, 1), None);
 
-    metrics
-        .reconcile_pending_error(&state, network, current.hash())
+    state
+        .set_latest_pending_certificate_pointer(network, Height::ZERO, errored.hash())
         .unwrap();
+    assert_eq!(height_of(&registry, 1, "pending"), Some(0));
+    assert_eq!(error_of(&registry, 1), Some(1));
+
+    state
+        .set_latest_pending_certificate_pointer(network, Height::new(1), healthy.hash())
+        .unwrap();
+    assert_eq!(height_of(&registry, 1, "pending"), Some(1));
     assert_eq!(error_of(&registry, 1), Some(0));
 
-    // A network without any pointer reconciles to a no-op.
-    metrics
-        .reconcile_pending_error(&state, NetworkId::new(9), stale.hash())
+    // The override may move backwards, and the series follows it.
+    state
+        .set_latest_pending_certificate_pointer(network, Height::ZERO, errored.hash())
         .unwrap();
-    assert_eq!(error_of(&registry, 9), None);
+    assert_eq!(height_of(&registry, 1, "pending"), Some(0));
+    assert_eq!(error_of(&registry, 1), Some(1));
+}
+
+/// The proven gauge takes its height from the header; without one it is
+/// left alone.
+#[test]
+fn proven_pointer_without_header_leaves_the_height_gauge() {
+    let (registry, metrics) = network_metrics();
+    let (_pending_dir, _state_dir, _pending, state) = stores(&metrics);
+    let network = NetworkId::new(1);
+
+    state
+        .set_latest_proven_certificate_pointer(network, CertificateId::new([7; 32].into()))
+        .unwrap();
+
+    assert_eq!(height_of(&registry, 1, "proven"), None);
 }
 
 #[test]
 fn gathering_needs_no_storage_after_the_stores_drop() {
     let (registry, metrics) = network_metrics();
-    let pending_dir = TempDBDir::new();
     let state_dir = TempDBDir::new();
 
     {
-        let pending =
-            PendingStore::new_with_path_and_metrics(&pending_dir.path, metrics.clone()).unwrap();
         let state = StateStore::new_with_path_and_metrics(
             &state_dir.path,
             BackupClient::noop(),
@@ -663,8 +660,12 @@ fn gathering_needs_no_storage_after_the_stores_drop() {
         )
         .unwrap();
         let certificate = Certificate::new_for_test(NetworkId::new(1), Height::ZERO);
-        pending
-            .insert_pending_certificate(NetworkId::new(1), Height::ZERO, &certificate)
+        state
+            .set_latest_pending_certificate_pointer(
+                NetworkId::new(1),
+                Height::ZERO,
+                certificate.hash(),
+            )
             .unwrap();
         state
             .insert_certificate_header(&certificate, CertificateStatus::Pending)
@@ -673,7 +674,7 @@ fn gathering_needs_no_storage_after_the_stores_drop() {
 
     // Reopening read-write requires the RocksDB lock, which proves the
     // metrics kept no live store handle after the stores dropped.
-    let _exclusive = PendingStore::init_db(&pending_dir.path).unwrap();
+    let _exclusive = StateStore::init_db(&state_dir.path).unwrap();
 
     let body = gather(&registry);
     assert_eq!(
@@ -689,11 +690,11 @@ fn gathering_needs_no_storage_after_the_stores_drop() {
 #[test]
 fn exposition_preserves_names_help_and_scope_label() {
     let (registry, metrics) = network_metrics();
-    let (_pending_dir, _state_dir, pending, state) = stores(&metrics);
+    let (_pending_dir, _state_dir, _pending, state) = stores(&metrics);
     let network = NetworkId::new(1);
     let certificate = Certificate::new_for_test(network, Height::ZERO);
-    pending
-        .insert_pending_certificate(network, Height::ZERO, &certificate)
+    state
+        .set_latest_pending_certificate_pointer(network, Height::ZERO, certificate.hash())
         .unwrap();
     state
         .insert_certificate_header(&certificate, CertificateStatus::Pending)
@@ -735,47 +736,25 @@ fn exposition_preserves_names_help_and_scope_label() {
 }
 
 #[test]
-fn updater_and_admin_caller_restore_pending_error_after_the_legacy_pointer() {
+fn admin_override_to_an_errored_certificate_keeps_the_error_series() {
     let (registry, metrics) = network_metrics();
     let (_pending_dir, _state_dir, pending, state) = stores(&metrics);
     let network = NetworkId::new(1);
     let certificate = Certificate::new_for_test(network, Height::ZERO);
-    submit(
-        &pending,
-        &state,
-        &certificate,
-        &CertificateStatus::error(CertificateStatusError::InternalError(
-            "admin recovery".into(),
-        )),
-    )
-    .unwrap();
-    assert_eq!(
-        sample_value(
-            &gather(&registry),
-            NETWORK_LATEST_CERTIFICATE_IN_ERROR,
-            network.to_u32(),
-            None
-        ),
-        Some(1)
-    );
-    set_pending(
-        &pending,
-        &state,
-        network,
-        certificate.height,
-        certificate.hash(),
-    )
-    .unwrap();
-    metrics
-        .reconcile_pending_error(&state, network, certificate.hash())
+    state
+        .submit_certificate(
+            &pending,
+            &certificate,
+            &CertificateStatus::error(CertificateStatusError::InternalError(
+                "admin recovery".into(),
+            )),
+        )
         .unwrap();
-    assert_eq!(
-        sample_value(
-            &gather(&registry),
-            NETWORK_LATEST_CERTIFICATE_IN_ERROR,
-            network.to_u32(),
-            None
-        ),
-        Some(1)
-    );
+    assert_eq!(error_of(&registry, 1), Some(1));
+
+    state
+        .set_latest_pending_certificate_pointer(network, certificate.height, certificate.hash())
+        .unwrap();
+
+    assert_eq!(error_of(&registry, 1), Some(1));
 }

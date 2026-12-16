@@ -71,8 +71,7 @@ impl Node {
     /// # Errors
     ///
     /// This function will return an error if:
-    /// - The storage could not be opened or migrated, including a failed
-    ///   network info backfill.
+    /// - The storage could not be opened or migrated.
     /// - The L1 node URL is invalid.
     /// - The configured signer is invalid.
     /// - The RPC server failed to start.
@@ -93,87 +92,72 @@ impl Node {
 
         let storage_config = config.clone();
         let storage_cancellation_token = cancellation_token.clone();
-        let (
-            pending_store,
-            state_store,
-            debug_store,
-            backup_engine,
-            backup_client,
-            network_metrics,
-        ) = spawn_blocking_in_current_span(move || -> eyre::Result<_> {
-            let pending_db = Arc::new(PendingStore::init_db(
-                &storage_config.storage.pending_db_path,
-            )?);
-            // The first open of the state database by this binary backfills
-            // network info, before anything can read or write it.
-            let state_db = Arc::new(StateStore::init_db(
-                &storage_config.storage.state_db_path,
-                Some((
-                    pending_db.as_ref(),
-                    &EpochsStore::read_only(storage_config.clone()),
-                )),
-            )?);
+        let (pending_store, state_store, debug_store, backup_engine, backup_client) =
+            spawn_blocking_in_current_span(move || -> eyre::Result<_> {
+                // State first: if it refuses to migrate, the pending database
+                // keeps the legacy indexes an earlier release needs.
+                let state_db =
+                    Arc::new(StateStore::init_db(&storage_config.storage.state_db_path)?);
+                let pending_db = Arc::new(PendingStore::init_db(
+                    &storage_config.storage.pending_db_path,
+                )?);
 
-            let (backup_engine, backup_client) = if let BackupConfig::Enabled {
-                path,
-                state_max_backup_count,
-                pending_max_backup_count,
-            } = &storage_config.storage.backup
-            {
-                info!(
-                    ?path,
-                    state_max_backup_count, pending_max_backup_count, "Backups enabled"
-                );
-
-                let (engine, client) = BackupEngine::new(
+                let (backup_engine, backup_client) = if let BackupConfig::Enabled {
                     path,
-                    state_db.clone(),
-                    pending_db.clone(),
-                    *state_max_backup_count,
-                    *pending_max_backup_count,
-                    storage_cancellation_token,
-                )?;
-                (Some(engine), client)
-            } else {
-                warn!("Backups are disabled");
+                    state_max_backup_count,
+                    pending_max_backup_count,
+                } = &storage_config.storage.backup
+                {
+                    info!(
+                        ?path,
+                        state_max_backup_count, pending_max_backup_count, "Backups enabled"
+                    );
 
-                (None, BackupClient::noop())
-            };
+                    let (engine, client) = BackupEngine::new(
+                        path,
+                        state_db.clone(),
+                        pending_db.clone(),
+                        *state_max_backup_count,
+                        *pending_max_backup_count,
+                        storage_cancellation_token,
+                    )?;
+                    (Some(engine), client)
+                } else {
+                    warn!("Backups are disabled");
 
-            let network_metrics = NetworkMetrics::new(&registry)
-                .context("Failed registering network storage metrics")?;
-            let state_store = Arc::new(StateStore::new_with_metrics(
-                state_db,
-                backup_client.clone(),
-                network_metrics.clone(),
-            ));
-            let pending_store = Arc::new(PendingStore::new_with_metrics(
-                pending_db,
-                network_metrics.clone(),
-            ));
-            let debug_store = if storage_config.debug_mode {
-                Arc::new(DebugStore::new_with_path(
-                    &storage_config.storage.debug_db_path,
-                )?)
-            } else {
-                Arc::new(DebugStore::Disabled)
-            };
+                    (None, BackupClient::noop())
+                };
 
-            network_metrics
-                .hydrate(state_store.as_ref())
-                .context("Failed hydrating network storage metrics")?;
+                let network_metrics = NetworkMetrics::new(&registry)
+                    .context("Failed registering network storage metrics")?;
+                let state_store = Arc::new(StateStore::new_with_metrics(
+                    state_db,
+                    backup_client.clone(),
+                    network_metrics.clone(),
+                ));
+                let pending_store = Arc::new(PendingStore::new(pending_db));
+                let debug_store = if storage_config.debug_mode {
+                    Arc::new(DebugStore::new_with_path(
+                        &storage_config.storage.debug_db_path,
+                    )?)
+                } else {
+                    Arc::new(DebugStore::Disabled)
+                };
 
-            Ok((
-                pending_store,
-                state_store,
-                debug_store,
-                backup_engine,
-                backup_client,
-                network_metrics,
-            ))
-        })
-        .await
-        .expect("storage initialization task panicked")?;
+                network_metrics
+                    .hydrate(state_store.as_ref())
+                    .context("Failed hydrating network storage metrics")?;
+
+                Ok((
+                    pending_store,
+                    state_store,
+                    debug_store,
+                    backup_engine,
+                    backup_client,
+                ))
+            })
+            .await
+            .expect("storage initialization task panicked")?;
 
         if let Some(backup_engine) = backup_engine {
             tokio::spawn(async move {
@@ -347,7 +331,6 @@ impl Node {
             debug_store.clone(),
             config.clone(),
             settlement_service_for_admin,
-            network_metrics,
         )
         .start()
         .await

@@ -262,12 +262,6 @@ async fn start_from_zero() {
         .expect_write_local_network_state()
         .returning(|_, _, _| Ok(()));
 
-    pending
-        .expect_set_latest_proven_certificate_per_network()
-        .once()
-        .with(eq(network_id), eq(Height::ZERO), eq(certificate_id))
-        .returning(|_, _, _| Ok(()));
-
     state
         .expect_set_latest_proven_certificate_pointer()
         .once()
@@ -300,8 +294,6 @@ async fn start_from_zero() {
             eq(NetworkSettlement {
                 certificate_id,
                 height: Height::ZERO,
-                epoch_number: EpochNumber::ZERO,
-                certificate_index: CertificateIndex::ZERO,
                 new_pp_root: Digest::ZERO,
                 new_local_exit_root,
                 settled_let_leaf_count: 0,
@@ -390,11 +382,6 @@ async fn repeated_unreadable_proof_errors_certificate() {
     // The settlement cache reads the root from the stored proof right after
     // certification, so an unreadable proof fails there: the certificate is
     // recorded `Proven` but never published as the latest proven one.
-    pending
-        .expect_set_latest_proven_certificate_per_network()
-        .never()
-        .returning(|_, _, _| Ok(()));
-
     state
         .expect_set_latest_proven_certificate_pointer()
         .never()
@@ -653,23 +640,11 @@ async fn retries() {
             Ok(result)
         });
 
-    pending
-        .expect_set_latest_proven_certificate_per_network()
-        .once()
-        .with(eq(network_id), eq(Height::ZERO), eq(certificate_id))
-        .returning(|_, _, _| Ok(()));
-
     state
         .expect_set_latest_proven_certificate_pointer()
         .once()
         .with(eq(network_id), eq(certificate_id))
         .returning(|_, _| Ok(()));
-
-    pending
-        .expect_set_latest_proven_certificate_per_network()
-        .once()
-        .with(eq(network_id), eq(Height::ZERO), eq(certificate_id2))
-        .returning(|_, _, _| Ok(()));
 
     state
         .expect_set_latest_proven_certificate_pointer()
@@ -727,8 +702,6 @@ async fn retries() {
             eq(NetworkSettlement {
                 certificate_id: certificate_id2,
                 height: Height::ZERO,
-                epoch_number: EpochNumber::ZERO,
-                certificate_index: CertificateIndex::ZERO,
                 new_pp_root: Digest::ZERO,
                 new_local_exit_root: [2u8; 32].into(),
                 settled_let_leaf_count: 0,

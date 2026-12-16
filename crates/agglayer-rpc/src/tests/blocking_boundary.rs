@@ -196,21 +196,20 @@ async fn dropped_send_certificate_still_notifies_orchestrator() {
         .expect_get_certificate_header_by_cursor()
         .once()
         .returning(|_, _| Ok(None));
-    state_store
-        .expect_get_certificate_header()
-        .once()
-        .with(mockall::predicate::eq(certificate_id))
-        .return_once(|_| Ok(None));
 
-    // Hold the first persistence write until the submission future has been
-    // cancelled mid-persistence.
+    // Hold persistence until the submission future has been cancelled
+    // mid-persistence.
     let (persistence_started, persistence_started_rx) = tokio::sync::oneshot::channel();
     let release = Arc::new((Mutex::new(false), Condvar::new()));
     let release_for_storage = release.clone();
-    pending_store
-        .expect_insert_pending_certificate()
-        .withf(move |network, height, stored| {
-            *network == network_id && *height == Height::ZERO && stored.hash() == certificate_id
+    state_store
+        .expect_submit_certificate()
+        .once()
+        .withf(move |_, certificate, status| {
+            certificate.network_id == network_id
+                && certificate.height == Height::ZERO
+                && certificate.hash() == certificate_id
+                && *status == CertificateStatus::Pending
         })
         .return_once(move |_, _, _| {
             persistence_started
@@ -230,16 +229,6 @@ async fn dropped_send_certificate_still_notifies_orchestrator() {
             assert!(!timeout.timed_out(), "the test task never released storage");
             Ok(())
         });
-    state_store
-        .expect_publish_pending_certificate()
-        .once()
-        .withf(move |certificate, status| {
-            certificate.network_id == network_id
-                && certificate.height == Height::ZERO
-                && certificate.hash() == certificate_id
-                && *status == CertificateStatus::Pending
-        })
-        .return_once(|_, _| Ok(()));
     let mut debug_store = MockDebugStore::new();
     debug_store.expect_add_certificate().return_once(|_| Ok(()));
 

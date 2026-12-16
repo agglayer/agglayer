@@ -325,11 +325,10 @@ where
                         pending_state = Some((new_state, new_pp_root));
                         continue;
                     }
-                    Some(NetworkTaskMessage::CertificateProven { height, certificate_id }) => {
+                    Some(NetworkTaskMessage::CertificateProven { certificate_id, .. }) => {
                         if let Err(error) = self.state_store
-                            .set_latest_proven_certificate_async(
-                                self.pending_store.clone(), self.network_id, height, certificate_id,
-                            ).await
+                            .set_latest_proven_certificate_async(self.network_id, certificate_id)
+                            .await
                         {
                             error!(
                                 hash = certificate_id.to_string(),
@@ -468,7 +467,7 @@ where
             // pre-settlement state intact (recoverable). Retry to ride
             // out a transient epoch rollover.
             const MAX_EPOCH_ASSIGNMENT_RETRIES: usize = 5;
-            let (epoch_number, certificate_index) = 'assign: {
+            'assign: {
                 for attempt in 1..=MAX_EPOCH_ASSIGNMENT_RETRIES {
                     let related_epoch = current_epoch.load_full();
                     let assignment =
@@ -477,7 +476,7 @@ where
                     match assignment {
                         Ok((epoch_number, certificate_index)) => {
                             info!("Certificate added to epoch {epoch_number} with index {certificate_index}");
-                            break 'assign (epoch_number, certificate_index);
+                            break 'assign;
                         }
                         Err(agglayer_storage::error::Error::AlreadyPacked(epoch)) => {
                             warn!(attempt, %epoch, "Epoch already packed, delay and retry assignment");
@@ -493,7 +492,7 @@ where
                     certificate_id,
                     error: "Failed to add certificate to epoch after retries".to_string(),
                 });
-            };
+            }
 
             // Assigned: persist the new local state before publishing it in memory.
             let persistence = (|| {
@@ -518,8 +517,6 @@ where
                     &NetworkSettlement {
                         certificate_id,
                         height,
-                        epoch_number,
-                        certificate_index,
                         new_pp_root,
                         new_local_exit_root: settlement_input.new_local_exit_root,
                         settled_let_leaf_count: u64::from(new.exit_tree.leaf_count()),

@@ -29,6 +29,7 @@ mod backup;
 mod disabled_networks;
 mod metadata;
 mod settlement;
+mod submission;
 
 #[test]
 fn init_db_adds_legacy_missing_cfs() {
@@ -53,7 +54,7 @@ fn init_db_adds_legacy_missing_cfs() {
             .expect("V0 schema initialization should succeed");
     }
 
-    let db = StateStore::init_db(tmp.path.as_path(), None)
+    let db = StateStore::init_db(tmp.path.as_path())
         .expect("init_db should ensure the missing legacy CFs are added");
 
     // After init_db, every CF in STATE_DB_LEGACY_ADD_CFS exists on disk.
@@ -98,7 +99,7 @@ fn init_db_adds_settlement_job_id_per_certificate_id_cf_to_v1_schema() {
         drop(previous_schema);
     }
 
-    let db = StateStore::init_db(tmp.path.as_path(), None)
+    let db = StateStore::init_db(tmp.path.as_path())
         .expect("init_db should ensure the certificate settlement job CF is added");
 
     let post_cfs: BTreeSet<&str> =
@@ -121,7 +122,7 @@ fn init_db_creates_certificate_id_per_settlement_job_id_cf() {
     use crate::columns::certificate_id_per_settlement_job_id::CertificateIdPerSettlementJobIdColumn;
 
     let tmp = crate::tests::TempDBDir::new();
-    let db = StateStore::init_db(tmp.path.as_path(), None).expect("init db");
+    let db = StateStore::init_db(tmp.path.as_path()).expect("init db");
     let cfs = rocksdb::DB::list_cf(&rocksdb::Options::default(), tmp.path.as_path())
         .expect("list cf names");
     assert!(
@@ -138,17 +139,89 @@ fn init_db_is_idempotent_on_current_schema() {
     // open records its migration steps, the second call sees the current
     // schema and skips those already-recorded steps.
     let tmp = TempDBDir::new();
-    let db = StateStore::init_db(tmp.path.as_path(), None).expect("first init_db");
+    let db = StateStore::init_db(tmp.path.as_path()).expect("first init_db");
     drop(db);
-    let db = StateStore::init_db(tmp.path.as_path(), None)
+    let db = StateStore::init_db(tmp.path.as_path())
         .expect("second init_db should be a no-op on the already-current schema");
     drop(db);
+}
+
+/// The legacy latest-settled index is dropped, on a fresh database and on
+/// one that still has it, and a build from before the drop refuses the
+/// result.
+#[test]
+fn init_db_drops_the_legacy_settled_index() {
+    use crate::{
+        columns::LATEST_SETTLED_CERTIFICATE_PER_NETWORK_CF, storage::DBOpenError,
+        tests::init_state_db_before_legacy_index_removal,
+    };
+
+    let has_index = |path: &std::path::Path| {
+        rocksdb::DB::list_cf(&rocksdb::Options::default(), path)
+            .unwrap()
+            .iter()
+            .any(|name| name == LATEST_SETTLED_CERTIFICATE_PER_NETWORK_CF)
+    };
+
+    let fresh = TempDBDir::new();
+    drop(StateStore::init_db(&fresh.path).unwrap());
+    assert!(!has_index(&fresh.path));
+
+    let released = TempDBDir::new();
+    drop(init_state_db_before_legacy_index_removal(&released.path).unwrap());
+    assert!(has_index(&released.path));
+    drop(StateStore::init_db(&released.path).unwrap());
+    assert!(!has_index(&released.path));
+
+    assert!(matches!(
+        init_state_db_before_legacy_index_removal(&released.path),
+        Err(DBOpenError::FewerStepsDeclared {
+            declared: 4,
+            recorded: 5,
+        })
+    ));
+}
+
+/// A database that holds certificates and never ran the network info
+/// backfill of an earlier release is refused and left as it was. Without
+/// certificates there is nothing to backfill, so it opens.
+#[test]
+fn init_db_refuses_certificates_without_network_info() {
+    use agglayer_types::{CertificateStatus, Height};
+
+    use crate::tests::init_state_db_before_network_info_backfill;
+
+    let empty = TempDBDir::new();
+    drop(init_state_db_before_network_info_backfill(&empty.path).unwrap());
+    drop(StateStore::init_db(&empty.path).unwrap());
+
+    let tmp = TempDBDir::new();
+    let certificate = Certificate::new_for_test(NetworkId::new(1), Height::ZERO);
+    StateStore::new(
+        Arc::new(init_state_db_before_network_info_backfill(&tmp.path).unwrap()),
+        BackupClient::noop(),
+    )
+    .insert_certificate_header(&certificate, CertificateStatus::Pending)
+    .unwrap();
+
+    let error = StateStore::init_db(&tmp.path).err().unwrap();
+
+    assert!(
+        format!("{:?}", eyre::Report::new(error)).contains("never backfilled"),
+        "unexpected error"
+    );
+    // No step was recorded: the build without the backfill still opens it.
+    let db = init_state_db_before_network_info_backfill(&tmp.path).unwrap();
+    assert!(db
+        .get::<crate::columns::certificate_header::CertificateHeaderColumn>(&certificate.hash())
+        .unwrap()
+        .is_some());
 }
 
 #[test]
 fn can_retrieve_list_of_network() {
     let tmp = TempDBDir::new();
-    let db = Arc::new(StateStore::init_db(tmp.path.as_path(), None).unwrap());
+    let db = Arc::new(StateStore::init_db(tmp.path.as_path()).unwrap());
     let store = StateStore::new(db.clone(), BackupClient::noop());
     assert!(store.get_active_networks().unwrap().is_empty());
 
@@ -198,7 +271,7 @@ pub(crate) fn store() -> StateStore {
 
     let tmp = TempDBDir::new();
     tracing::debug!(path = ?tmp.path, "Temporary directory created");
-    let db = Arc::new(StateStore::init_db(tmp.path.as_path(), None).unwrap());
+    let db = Arc::new(StateStore::init_db(tmp.path.as_path()).unwrap());
 
     StateStore::new(db.clone(), BackupClient::noop())
 }

@@ -11,8 +11,9 @@ use crate::{
     error::Error,
     stores::{
         CertificateStages, EditEvenIfCompleted, LatestCertificateHeaders, MetadataReader,
-        MetadataWriter, NetworkInfoReader, NetworkSettlement, SettlementReader, SettlementWriter,
-        StateReader, StateWriter, UpdateEvenIfAlreadyPresent, UpdateStatusToCandidate,
+        MetadataWriter, NetworkInfoReader, NetworkSettlement, PendingCertificateWriter,
+        SettlementReader, SettlementWriter, StateReader, StateWriter, UpdateEvenIfAlreadyPresent,
+        UpdateStatusToCandidate,
     },
 };
 mock! {
@@ -41,7 +42,12 @@ mock! {
     }
 
     impl StateWriter for StateStore {
-        fn publish_pending_certificate(&self, certificate: &Certificate, status: &CertificateStatus) -> Result<(), Error>;
+        fn submit_certificate<'a>(
+            &self,
+            pending: &'a dyn PendingCertificateWriter,
+            certificate: &Certificate,
+            status: &CertificateStatus,
+        ) -> eyre::Result<()>;
         fn set_latest_pending_certificate_pointer(&self, network_id: NetworkId, height: Height, certificate_id: CertificateId) -> Result<(), Error>;
         fn set_latest_proven_certificate_pointer(&self, network_id: NetworkId, certificate_id: CertificateId) -> Result<(), Error>;
 

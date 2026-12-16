@@ -13,7 +13,7 @@ use crate::{
 #[test]
 fn can_retrieve_the_list_of_networks() {
     let tmp = TempDBDir::new();
-    let db = Arc::new(StateStore::init_db(tmp.path.as_path(), None).unwrap());
+    let db = Arc::new(StateStore::init_db(tmp.path.as_path()).unwrap());
 
     let store = StateStore::new(db.clone(), BackupClient::noop());
     let (key, value) = StateStore::network_info_row(

@@ -3,9 +3,6 @@ use std::sync::Arc;
 use agglayer_config::Config;
 use agglayer_storage::{
     backup::BackupClient,
-    columns::latest_settled_certificate_per_network::{
-        LatestSettledCertificatePerNetworkColumn, SettledCertificate,
-    },
     error::Error as StorageError,
     stores::{
         state::StateStore, CertificateStages, LatestCertificateHeaders, NetworkInfoReader,
@@ -146,14 +143,14 @@ async fn network_existence_comes_from_the_cache() {
     assert_eq!(info.settled_certificate_id, None);
 }
 
-/// After the backfill migration, nothing reads the legacy indexes: a settled
-/// cursor without a cached row is neither a known network nor a settled
+/// Only the network info column makes a network known: a settled certificate
+/// header without a cached row is neither a known network nor a settled
 /// certificate.
 #[tokio::test]
-async fn legacy_only_settled_network_is_unknown_after_migration() {
+async fn settled_header_without_a_cached_row_is_an_unknown_network() {
     let tmp = TempDBDir::new();
-    let db = Arc::new(StateStore::init_db(tmp.path.as_path(), None).unwrap());
-    let state_store = StateStore::new(db.clone(), BackupClient::noop());
+    let db = Arc::new(StateStore::init_db(tmp.path.as_path()).unwrap());
+    let state_store = StateStore::new(db, BackupClient::noop());
     let certificate = Certificate::new_for_test(NETWORK_1, 0.into());
     let certificate_id = certificate.hash();
     state_store
@@ -162,13 +159,6 @@ async fn legacy_only_settled_network_is_unknown_after_migration() {
     state_store
         .assign_certificate_to_epoch(&certificate_id, &0.into(), &CertificateIndex::ZERO)
         .unwrap();
-    // Seed only the legacy cursor after the empty database has migrated, so
-    // neither backfill nor a settlement writer populates the cache.
-    db.put::<LatestSettledCertificatePerNetworkColumn>(
-        &NETWORK_1,
-        &SettledCertificate(certificate_id, 0.into(), 0.into(), CertificateIndex::ZERO),
-    )
-    .unwrap();
     assert_eq!(state_store.get_network_info(NETWORK_1).unwrap(), None);
     assert_eq!(
         state_store

@@ -6,10 +6,7 @@ use agglayer_types::{
     NetworkType, Proof, SettledClaim, SettlementTxHash,
 };
 
-use crate::{
-    error::Error,
-    stores::{PerEpochReader, StateReader},
-};
+use crate::{error::Error, stores::PerEpochReader};
 
 pub mod settlement_writer;
 
@@ -54,8 +51,8 @@ pub enum UpdateStatusToCandidate {
     No,
 }
 
-/// Everything one settlement publishes about its network: the legacy settled
-/// cursor and the settlement-owned network info rows.
+/// Everything one settlement publishes about its network: the
+/// settlement-owned network info rows.
 ///
 /// The settlement that produced the values fills every field, so the writer
 /// derives nothing from the header, the live local exit tree, or history.
@@ -65,9 +62,8 @@ pub enum UpdateStatusToCandidate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkSettlement {
     pub certificate_id: CertificateId,
+    /// The height of the settled certificate, for the height metric.
     pub height: Height,
-    pub epoch_number: EpochNumber,
-    pub certificate_index: CertificateIndex,
     /// The pessimistic root the settled proof committed to.
     pub new_pp_root: Digest,
     pub new_local_exit_root: LocalExitRoot,
@@ -80,35 +76,29 @@ pub struct NetworkSettlement {
 }
 
 pub trait StateWriter: Send + Sync {
-    /// Persist a normal submission through the pending and state stores.
-    /// StateStore serializes this sequence through both database writes.
-    fn submit_pending_certificate<P: PendingCertificateWriter>(
+    /// Persist a certificate: its body through `pending`, then its header
+    /// and the network's pending pointer in one state batch.
+    ///
+    /// A normal submission passes [`CertificateStatus::Pending`]; an admin
+    /// force-push passes the status it wants.
+    ///
+    /// A certificate whose header is settled, and one below the height of
+    /// the network's pending pointer, are refused before anything is
+    /// written. The same height is accepted: it replaces the pending
+    /// certificate. `StateStore` holds one lock from those checks to the
+    /// state batch, so two submissions cannot interleave and the pending
+    /// height cannot move backwards. Requests a best-effort backup after a
+    /// successful batch when the status requires it.
+    fn submit_certificate(
         &self,
-        pending: &P,
-        certificate: &Certificate,
-    ) -> eyre::Result<()>
-    where
-        Self: StateReader + Sized,
-    {
-        crate::stores::certificate_updater::submit(
-            pending,
-            self,
-            certificate,
-            &CertificateStatus::Pending,
-        )
-    }
-
-    /// Publish a submission's header and pending pointer in one state batch.
-    /// The legacy pending pointer and body must already be persisted. Requests
-    /// a best-effort backup after a successful batch when the status requires
-    /// it.
-    fn publish_pending_certificate(
-        &self,
+        pending: &dyn PendingCertificateWriter,
         certificate: &Certificate,
         status: &CertificateStatus,
-    ) -> Result<(), Error>;
+    ) -> eyre::Result<()>;
 
-    /// Publish only the cached pending pointer, preserving the header status.
+    /// Point the network's pending pointer at a certificate, preserving its
+    /// header status. This is the admin override: unlike a submission, it
+    /// may move the pointer to a lower height.
     fn set_latest_pending_certificate_pointer(
         &self,
         network_id: NetworkId,
@@ -116,9 +106,9 @@ pub trait StateWriter: Send + Sync {
         certificate_id: CertificateId,
     ) -> Result<(), Error>;
 
-    /// Publish the proven cache pointer without changing header status.
-    /// Production callers use `certificate_updater::set_proven` to publish
-    /// both pointers.
+    /// Point the network's proven pointer at a certificate, without
+    /// changing its header status. Only an explicit proof completion or an
+    /// admin override calls this: a header status change never does.
     fn set_latest_proven_certificate_pointer(
         &self,
         network_id: NetworkId,
@@ -162,9 +152,9 @@ pub trait StateWriter: Send + Sync {
         certificate_index: &CertificateIndex,
     ) -> Result<(), Error>;
 
-    /// Record the network's settled cursor together with everything
-    /// `getNetworkInfo` serves about the settlement: the complete settled row,
-    /// the network type, and the claim the certificate carried.
+    /// Record everything `getNetworkInfo` serves about the network's latest
+    /// settlement: the complete settled row, the network type, and the claim
+    /// the certificate carried.
     ///
     /// All of it lands in one batch, so a request reads one settlement rather
     /// than fields from two, and nothing has to be re-derived on the request
@@ -197,8 +187,9 @@ pub trait PendingCertificateWriter: Send + Sync {
 
     fn remove_generated_proof(&self, certificate_id: &CertificateId) -> Result<(), Error>;
 
-    /// Persist the legacy pending pointer and certificate body. Production
-    /// submission calls this through `certificate_updater::submit`.
+    /// Persist the certificate body. Submission calls this through
+    /// [`StateWriter::submit_certificate`], which also publishes the header
+    /// and the pending pointer.
     fn insert_pending_certificate(
         &self,
         network_id: NetworkId,
@@ -210,19 +201,5 @@ pub trait PendingCertificateWriter: Send + Sync {
         &self,
         certificate_id: &CertificateId,
         proof: &Proof,
-    ) -> Result<(), Error>;
-
-    fn set_latest_proven_certificate_per_network(
-        &self,
-        network_id: &NetworkId,
-        height: &Height,
-        certificate_id: &CertificateId,
-    ) -> Result<(), Error>;
-
-    fn set_latest_pending_certificate_per_network(
-        &self,
-        network_id: &NetworkId,
-        height: &Height,
-        certificate_id: &CertificateId,
     ) -> Result<(), Error>;
 }

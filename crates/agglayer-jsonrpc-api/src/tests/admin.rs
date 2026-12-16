@@ -39,8 +39,8 @@ async fn set_latest_pending_certificate_moves_the_pointer(#[future] context: Tes
     let certificate = Certificate::new_for_test(network_id, Height::ZERO);
     let certificate_id = certificate.hash();
 
-    // An errored header also exercises the post-write metric reconciliation,
-    // which rereads the pointer and republishes this status.
+    // An errored header also exercises the error metric, which the write
+    // publishes from this status.
     context
         .state_store
         .insert_certificate_header(
@@ -60,10 +60,17 @@ async fn set_latest_pending_certificate_moves_the_pointer(#[future] context: Tes
 
     assert_eq!(
         context
-            .pending_store
-            .get_latest_pending_certificate_for_network(&network_id)
+            .state_store
+            .get_latest_pending_certificate_id(network_id)
             .unwrap(),
-        Some((certificate_id, Height::ZERO)),
+        Some(certificate_id),
+    );
+    assert_eq!(
+        context
+            .state_store
+            .get_latest_pending_height(network_id)
+            .unwrap(),
+        Some(Height::ZERO),
     );
 }
 
@@ -86,8 +93,8 @@ async fn set_latest_pending_certificate_rejects_unknown_certificates(
         "unexpected error: {error}"
     );
     assert!(context
-        .pending_store
-        .get_latest_pending_certificate_for_network(&NetworkId::new(1))
+        .state_store
+        .get_latest_pending_certificate_id(NetworkId::new(1))
         .unwrap()
         .is_none());
 }
@@ -134,13 +141,6 @@ async fn admin_pending_proven_and_force_push_update_cache(#[future] context: Tes
     );
     assert_eq!(
         context
-            .pending_store
-            .get_latest_pending_certificate_for_network(&network)
-            .unwrap(),
-        Some((id, certificate.height))
-    );
-    assert_eq!(
-        context
             .state_store
             .get_network_info(network)
             .unwrap()
@@ -167,13 +167,6 @@ async fn admin_pending_proven_and_force_push_update_cache(#[future] context: Tes
             .unwrap(),
         Some(id)
     );
-    assert_eq!(
-        context
-            .pending_store
-            .get_latest_proven_certificate_per_network(&network)
-            .unwrap(),
-        Some((network, certificate.height, id))
-    );
     let older = Certificate::new_for_test(network, Height::ZERO);
     context
         .state_store
@@ -196,10 +189,10 @@ async fn admin_pending_proven_and_force_push_update_cache(#[future] context: Tes
     );
     assert_eq!(
         context
-            .pending_store
-            .get_latest_pending_certificate_for_network(&network)
+            .state_store
+            .get_latest_pending_height(network)
             .unwrap(),
-        Some((older.hash(), older.height))
+        Some(older.height)
     );
     // An arbitrary admin status edit must leave latest-proven ownership alone.
     let () = context

@@ -2,12 +2,11 @@ use std::time::Duration;
 
 use agglayer_config::Config;
 use agglayer_storage::{
-    stores::{certificate_updater, NetworkSettlement, StateWriter},
+    stores::{NetworkSettlement, StateWriter},
     tests::TempDBDir,
 };
 use agglayer_types::{
-    Certificate, CertificateHeader, CertificateIndex, CertificateStatus, Digest, EpochNumber,
-    Height, NetworkType,
+    Certificate, CertificateHeader, CertificateStatus, Digest, Height, NetworkType,
 };
 use insta::assert_snapshot;
 use jsonrpsee::{core::client::ClientT, rpc_params};
@@ -20,8 +19,6 @@ fn settlement(certificate: &Certificate, height: Height) -> NetworkSettlement {
     NetworkSettlement {
         certificate_id: certificate.hash(),
         height,
-        epoch_number: EpochNumber::ZERO,
-        certificate_index: CertificateIndex::ZERO,
         new_pp_root: Digest::ZERO,
         new_local_exit_root: certificate.new_local_exit_root,
         settled_let_leaf_count: 0,
@@ -63,22 +60,19 @@ async fn returns_the_pending_certificate_header() {
         )
         .expect("unable to set latest settled certificate");
 
-    certificate_updater::set_proven(
-        context.pending_store.as_ref(),
-        context.state_store.as_ref(),
-        network_id,
-        Height::new(1),
-        proven_certificate.hash(),
-    )
-    .expect("unable to set latest proven certificate");
+    context
+        .state_store
+        .set_latest_proven_certificate_pointer(network_id, proven_certificate.hash())
+        .expect("unable to set latest proven certificate");
 
-    certificate_updater::submit(
-        context.pending_store.as_ref(),
-        context.state_store.as_ref(),
-        &pending_certificate,
-        &CertificateStatus::Pending,
-    )
-    .expect("unable to insert pending certificate");
+    context
+        .state_store
+        .submit_certificate(
+            context.pending_store.as_ref(),
+            &pending_certificate,
+            &CertificateStatus::Pending,
+        )
+        .expect("unable to insert pending certificate");
 
     let payload: CertificateHeader = context
         .api_client
@@ -144,14 +138,10 @@ async fn returns_the_proven_certificate_header() {
             &settlement(&settled_certificate, settled_certificate.height),
         )
         .expect("unable to set latest settled certificate");
-    certificate_updater::set_proven(
-        context.pending_store.as_ref(),
-        context.state_store.as_ref(),
-        network_id,
-        Height::new(1),
-        proven_certificate.hash(),
-    )
-    .expect("unable to set latest proven certificate");
+    context
+        .state_store
+        .set_latest_proven_certificate_pointer(network_id, proven_certificate.hash())
+        .expect("unable to set latest proven certificate");
 
     drop(context);
 
@@ -342,13 +332,14 @@ async fn returns_the_highest_height() {
         )
         .expect("unable to set latest settled certificate");
 
-    certificate_updater::submit(
-        context.pending_store.as_ref(),
-        context.state_store.as_ref(),
-        &pending_certificate,
-        &CertificateStatus::Pending,
-    )
-    .expect("unable to insert pending certificate");
+    context
+        .state_store
+        .submit_certificate(
+            context.pending_store.as_ref(),
+            &pending_certificate,
+            &CertificateStatus::Pending,
+        )
+        .expect("unable to insert pending certificate");
 
     drop(context);
 
@@ -433,22 +424,19 @@ async fn returns_the_settled_one_at_same_height() {
         )
         .expect("unable to set latest settled certificate");
 
-    certificate_updater::submit(
-        context.pending_store.as_ref(),
-        context.state_store.as_ref(),
-        &pending_certificate,
-        &CertificateStatus::Pending,
-    )
-    .expect("unable to insert pending certificate");
+    context
+        .state_store
+        .submit_certificate(
+            context.pending_store.as_ref(),
+            &pending_certificate,
+            &CertificateStatus::Pending,
+        )
+        .expect("unable to insert pending certificate");
 
-    certificate_updater::set_proven(
-        context.pending_store.as_ref(),
-        context.state_store.as_ref(),
-        network_id,
-        Height::new(10),
-        proven_certificate.hash(),
-    )
-    .expect("unable to set latest proven certificate");
+    context
+        .state_store
+        .set_latest_proven_certificate_pointer(network_id, proven_certificate.hash())
+        .expect("unable to set latest proven certificate");
 
     drop(context);
     tokio::time::sleep(Duration::from_millis(200)).await;
