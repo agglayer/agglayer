@@ -1,4 +1,4 @@
-use std::{future::IntoFuture as _, net::SocketAddr, sync::Arc};
+use std::{future::IntoFuture as _, sync::Arc};
 
 use agglayer_config::{
     settlement_service::{SettlementServiceConfig, SettlementTransactionConfig},
@@ -73,10 +73,6 @@ pub struct TestContext {
 }
 
 impl TestContext {
-    pub fn next_available_address() -> SocketAddr {
-        next_available_addr()
-    }
-
     async fn new() -> Self {
         let config = Self::get_default_config();
         Self::new_with_config(config).await
@@ -199,19 +195,14 @@ impl TestContext {
         .await
         .unwrap();
 
-        // Create addresses for API and admin servers
-        let api_addr = Self::next_available_address();
-        let admin_addr = Self::next_available_address();
+        let listener_api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener_admin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 
-        let api_url = format!("http://{api_addr}/");
-        let admin_url = format!("http://{admin_addr}/");
+        let api_url = format!("http://{}/", listener_api.local_addr().unwrap());
+        let admin_url = format!("http://{}/", listener_admin.local_addr().unwrap());
 
         let api_client = HttpClientBuilder::default().build(api_url).unwrap();
         let admin_client = HttpClientBuilder::default().build(admin_url).unwrap();
-
-        let listener_api = tokio::net::TcpListener::bind(api_addr).await.unwrap();
-
-        let listener_admin = tokio::net::TcpListener::bind(admin_addr).await.unwrap();
 
         let api_server = axum::serve(listener_api, router)
             .with_graceful_shutdown(cancellation_token.child_token().cancelled_owned());
@@ -334,16 +325,4 @@ pub async fn context() -> TestContext {
 #[fixture]
 pub async fn raw_rpc() -> RawRpcContext {
     TestContext::new_raw_rpc().await
-}
-
-pub fn next_available_addr() -> std::net::SocketAddr {
-    assert!(
-        std::env::var("NEXTEST").is_ok(),
-        "Due to concurrency issues, the rpc tests have to be run under `cargo nextest`",
-    );
-
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
 }
