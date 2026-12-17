@@ -20,14 +20,18 @@ The examples use positional parameters in their wire order and target
 
 ### Choose the recovery path
 
+Before you reload a pending job with no live task, ask whether it was stopped on purpose
+(Scenario 3).
+
 | Scenario | Method | Effect and recovery |
 |---|---|---|
-| 1. A job looks stuck and must be inspected | `admin_listSettlementJobs`, then `admin_getSettlementJob(job_id)` | Find the job and inspect its task liveness, attempts, errors, and result. A pending job with `hasLiveTask: false` is wedged; call reload. |
+| 1. A job looks stuck and must be inspected | `admin_listSettlementJobs`, then `admin_getSettlementJob(job_id)` | Find the job and inspect its task liveness, attempts, errors, and result. A pending job with `hasLiveTask: false` has no task; see Scenario 1. |
 | 2. A job is wedged for a transient reason | `admin_abortSettlementTask(job_id)`, then `admin_reloadSettlementTask(job_id)` | Stop the stale task, wait for teardown, and respawn it from storage. |
 | 3. A job blocks a wallet's nonce pipeline | `admin_abortSettlementTask(job_id)` | Stop the in-memory task without changing stored state. Reload it when it is safe to continue. |
 | 4. A transaction was handled outside the node | `admin_insertSettlementAttempt(job_id, attempt, force?)` or `admin_markSettlementAttemptDefinitelyFailed(job_id, attempt_number, reason, force?)` | Register the external transaction, or record the trusted assertion that an existing attempt cannot land. |
 | 5. An attempt or completed-job result is wrong | `admin_removeSettlementAttemptResult(job_id, attempt_number, force?)` or `admin_forceRemoveSettlementJobResult(job_id)` | Remove the wrong attempt result, or un-complete and immediately re-drive the whole job. Correct attempt rows before force-removing a completed-job result. |
 | 6. A certificate is `InError` after a reverted settlement | `interop_sendCertificate`, optionally `admin_unlinkCertificateSettlementJob(certificate_id)` first | Re-submitting the same certificate automatically supersedes its terminally reverted job with a fresh one. Manual unlink is available before re-submission. Both paths refuse a pending or successful linked job. |
+| 7. No gas bump of a pending attempt fits under the fee ceilings | `admin_getSettlementJob` and L1 reads, then a ceiling change and a restart if the job cannot wait | The task re-sends a dropped attempt by itself and waits on a held one. Abort and reload keep the ceilings. |
 
 ### Scenario 1: find and inspect a job
 
@@ -52,7 +56,7 @@ An attempt includes `attemptNumber`, `senderWallet`, `nonce`, `txHash`,
 `submissionTimeUnixSecs`, `maxFeePerGas`, `maxPriorityFeePerGas`, and `result`.
 
 A `pending` job with `hasLiveTask: false` has durable state but no registered in-memory task.
-It is wedged and needs `admin_reloadSettlementTask`.
+Unless it was stopped on purpose (Scenario 3), reload it with `admin_reloadSettlementTask`.
 A completed job normally has no live task, so `hasLiveTask: false` is expected there.
 
 An L1 RPC error never ends a task: L1 reads retry every error until L1 answers.
@@ -145,8 +149,11 @@ reconcile that divergence manually.
 
 ### Scenario 4: register or abandon an externally handled transaction
 
-To register a transaction submitted outside the node, call
-`admin_insertSettlementAttempt`:
+The node checks only a registered transaction's sender and nonce.
+First check on L1 that its `to`, `value`, and `input` equal the job's `contractAddress`,
+`ethValue`, and `calldata`.
+If they differ or cannot be checked, do not register it.
+Then register it with `admin_insertSettlementAttempt`:
 
 ```json
 [
@@ -158,8 +165,9 @@ To register a transaction submitted outside the node, call
 `txHash` is the only always-required request field.
 When the transaction is available from the configured L1 RPC, the service uses its sender and
 nonce as authoritative values and resolves omitted fees.
-If L1 does not know the transaction, pass both `senderWallet` and `nonce`; otherwise the request
-returns `NotFound`.
+If the node's L1 RPC does not know the transaction, pass both `senderWallet` and `nonce`, copied
+from the transaction you checked; otherwise the request returns `NotFound`.
+The node trusts both values then.
 Optional fields are `submissionTimeUnixSecs`, `maxFeePerGas`, and
 `maxPriorityFeePerGas`.
 The store appends the attempt and assigns its `attemptNumber`; it never overwrites an existing
@@ -299,6 +307,65 @@ the same assumption made by the RPC replacement gate.
 Do not revive a superseded job with `admin_forceRemoveSettlementJobResult` or `admin_reloadSettlementTask`.
 A revived job would compete with the fresh one for the same height,
 leaving the settlement contract's replay protection as the double-settlement backstop.
+
+### Scenario 7: attempt stuck at the fee ceiling
+
+A gas bump must raise `maxFeePerGas` and `maxPriorityFeePerGas` each to at least 110% of the
+previous value, rounded down to whole wei.
+When no such bump of the newest pending attempt for a sender and nonce fits under the fee
+ceilings, the task asks its L1 RPC whether a transaction still holds that nonce.
+If none does, the task re-sends on the same nonce at current fees, capped at the ceilings:
+at most one of its transactions can land.
+Otherwise it waits for that transaction, which can be mined only while the L1 base fee is at or
+below its `maxFeePerGas`.
+The node reads the ceilings only at startup:
+`admin_abortSettlementTask` and `admin_reloadSettlementTask` keep them, so they do not help here.
+Steps 1 to 3 only read.
+
+1. In `admin_getSettlementJob`, take the `senderWallet` and `nonce` of the job's newest attempt.
+   Go on only if `senderWallet` is the node's signer, `Cert signer address` in its startup log.
+   Among the attempts for that pair, take the highest `attemptNumber` with no `result`.
+   Go on only if no bump of that attempt fits: 110% of its `maxFeePerGas`, rounded down, is above
+   `max-fee-per-gas-ceiling`, or 110% of its `maxPriorityFeePerGas`, rounded down, is above
+   `max-priority-fee-per-gas-ceiling`, both in `[settlement.pessimistic-proof-tx-config]`.
+   Both ceilings default to `100gwei` (`cast to-wei 100 gwei` gives it in wei).
+   If a bump fits, the task sends it by itself once the sender's earlier nonces are mined.
+2. Set `L1_RPC_URL` to the node's own settlement RPC, `l1.node-url` in its config, set
+   `SENDER_WALLET` and `NONCE` from step 1, and run:
+
+   ```bash
+   set -o pipefail; cast nonce --rpc-url "$L1_RPC_URL" "$SENDER_WALLET" 2>&1 \
+     | sed -E 's#[[:alpha:]]+://[^[:space:]]+#<url>#g'
+   set -o pipefail; cast rpc --rpc-url "$L1_RPC_URL" eth_getTransactionBySenderAndNonce \
+     "$SENDER_WALLET" "$(cast to-hex "$NONCE")" 2>&1 \
+     | sed -E 's#[[:alpha:]]+://[^[:space:]]+#<url>#g'
+   set -o pipefail; cast base-fee --rpc-url "$L1_RPC_URL" 2>&1 \
+     | sed -E 's#[[:alpha:]]+://[^[:space:]]+#<url>#g'
+   ```
+
+   The URL can carry an API key, and `cast` prints it in transport errors:
+   `sed` hides any URL, and `pipefail` keeps the exit status of `cast`.
+3. Read the result:
+   - The lookup returns one of the job's attempts with a non-null `blockNumber`: it is mined.
+     Wait for its confirmations.
+   - `cast nonce` is lower than `NONCE`: an earlier nonce must land first; look at it instead.
+   - `cast nonce` is higher, or the lookup returns another `hash`: another transaction used or
+     holds the nonce. This case does not apply.
+   - The lookup returns `null`, or the `-32001 "not found"` error some gateways return: the task
+     sees no transaction either and re-sends by itself. Read the job again.
+   - The lookup returns one of the job's attempts, not mined: L1 holds it.
+     Wait: it can be mined once the base fee is at or below its `maxFeePerGas`.
+     Raise the ceilings (step 4) only if the job cannot wait.
+4. Raise each ceiling that blocks above 110% of the attempt's matching fee.
+   Raise `max-fee-per-gas-ceiling` also to at least the base fee of step 2, or the replacement
+   cannot be mined; add the priority fee to keep its full tip.
+   Then restart the node.
+   The task then sends a replacement on the same nonce.
+   Each fee is the previous one times its `*-multiplier-factor` (at least 110%), or the network
+   estimate if higher, capped at the new ceiling.
+   The new ceilings apply to every settlement job.
+   A restart also resumes every pending job, including any stopped on purpose (Scenario 3):
+   list the `pending` jobs with `hasLiveTask: false`, and any `unreadable` row, first.
 
 ## Mutation response contract
 
