@@ -14,6 +14,22 @@ fn config_display() -> eyre::Result<()> {
     Ok(())
 }
 
+#[test]
+fn validate_config_fails_on_a_missing_file() -> eyre::Result<()> {
+    let mut cmd = Command::cargo_bin("agglayer")?;
+    let missing = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("missing/agglayer.toml");
+    cmd.args(["validate-config", "--path"]).arg(missing);
+
+    let output = cmd.assert().code(1).stdout("");
+    let stderr = &output.get_output().stderr;
+    assert!(
+        stderr.starts_with(b"Unable to read the configuration file:"),
+        "{output}"
+    );
+
+    Ok(())
+}
+
 pub fn sanitize_config_folder_path(cmd_out: &str) -> String {
     let dir = dirs::config_dir().unwrap().join("agglayer");
     cmd_out.replace(

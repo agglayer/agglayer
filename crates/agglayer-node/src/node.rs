@@ -189,9 +189,10 @@ impl Node {
         // Spawn the TimeClock.
         let clock_ref = match &config.epoch {
             Epoch::BlockClock(cfg) => {
+                // Only the origin: the URL path or query may carry an API key.
                 info!(
                     "Starting BlockClock with provider: {}",
-                    config.l1.ws_node_url
+                    config.l1.ws_node_url.origin().ascii_serialization()
                 );
 
                 let clock = BlockClock::new_with_ws(

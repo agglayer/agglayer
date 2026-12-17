@@ -39,7 +39,7 @@ async fn timeclock_configuration() {
     assert!(response.is_err());
 
     let error = response.unwrap_err();
-    assert_eq!(error.code(), Code::InvalidArgument);
+    assert_eq!(error.code(), Code::FailedPrecondition);
     let err_details = error.get_error_details();
 
     let error_info = err_details.error_info().unwrap();

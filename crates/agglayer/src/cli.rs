@@ -18,8 +18,8 @@ pub(crate) struct Cli {
 pub(crate) enum Commands {
     Run {
         /// The path to the configuration file.
-        #[arg(long, short, value_hint = ValueHint::FilePath, default_value = "agglayer.toml", env = "CONFIG_PATH")]
-        cfg: PathBuf,
+        #[arg(long, alias = "cfg", short, value_hint = ValueHint::FilePath, default_value = "agglayer.toml", env = "CONFIG_PATH")]
+        config_path: PathBuf,
     },
 
     Config {
@@ -54,13 +54,13 @@ pub(crate) enum Commands {
 pub(crate) enum Backup {
     /// List all backups.
     List {
-        #[arg(long, short, value_hint = ValueHint::FilePath, default_value = "agglayer.toml", env = "CONFIG_PATH")]
+        #[arg(long, alias = "cfg", short, value_hint = ValueHint::FilePath, default_value = "agglayer.toml", env = "CONFIG_PATH")]
         config_path: PathBuf,
     },
 
     /// Restore from a backup.
     Restore {
-        #[arg(long, short, value_hint = ValueHint::FilePath, default_value = "agglayer.toml", env = "CONFIG_PATH")]
+        #[arg(long, alias = "cfg", short, value_hint = ValueHint::FilePath, default_value = "agglayer.toml", env = "CONFIG_PATH")]
         config_path: PathBuf,
         #[arg(value_parser = parse_db_kind_version)]
         db_versions: Vec<(DbKind, u32)>,
@@ -134,6 +134,24 @@ mod tests {
     use agglayer_config::Config;
 
     use super::*;
+
+    #[test]
+    fn config_path_flag_and_aliases_are_accepted() {
+        for flag in ["--config-path", "--cfg", "-c"] {
+            for command in [&["run"][..], &["backup", "list"], &["backup", "restore"]] {
+                let mut args = vec!["agglayer"];
+                args.extend_from_slice(command);
+                args.extend([flag, "x.toml"]);
+                let config_path = match Cli::try_parse_from(args).unwrap().cmd {
+                    Commands::Run { config_path }
+                    | Commands::Backup(Backup::List { config_path })
+                    | Commands::Backup(Backup::Restore { config_path, .. }) => config_path,
+                    _ => unreachable!(),
+                };
+                assert_eq!(config_path, PathBuf::from("x.toml"), "{command:?} {flag}");
+            }
+        }
+    }
 
     #[test]
     fn testing_path_state() {

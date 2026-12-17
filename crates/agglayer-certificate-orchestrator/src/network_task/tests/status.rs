@@ -1079,6 +1079,15 @@ async fn resubmitted_certificate_after_revert_gets_a_fresh_job_and_settles() {
         .expect("the reverted job must stay linked to the certificate");
     assert_eq!(reverted_job_id, job_id(1));
 
+    // A task that loaded the certificate in error before the re-send (e.g. a
+    // startup drain) runs after it: it must not write the stale error back.
+    let (stale_sender, mut stale_messages) = mpsc::channel(1);
+    let (stale_task, _, _) = task
+        .initialize_certificate_task(Height::ZERO, stale_sender, cancellation_token.clone())
+        .await
+        .unwrap()
+        .expect("the reverted certificate should still be in the pending store");
+
     // The aggsender re-sends the certificate. Mirror what the RPC writes when
     // it accepts the replacement: same pending certificate, header back to
     // `Pending`, and a certificate event for the network task.
@@ -1090,6 +1099,23 @@ async fn resubmitted_certificate_after_revert_gets_a_fresh_job_and_settles() {
         .state
         .insert_certificate_header(&certificate, CertificateStatus::Pending)
         .expect("Failed to reset certificate header");
+
+    stale_task.process().await;
+    assert!(matches!(
+        stale_messages.try_recv(),
+        Ok(NetworkTaskMessage::CertificateErrored { .. })
+    ));
+    assert_eq!(
+        storage
+            .state
+            .get_certificate_header(&certificate_id)
+            .unwrap()
+            .unwrap()
+            .status,
+        CertificateStatus::Pending,
+        "the stale task must not write its error back over the resubmission"
+    );
+
     sender
         .send(NewCertificate {
             certificate_id,

@@ -14,8 +14,8 @@ use agglayer_settlement_service::MockSettlementServiceTrait;
 use agglayer_storage::{
     backup::BackupClient,
     stores::{
-        epochs::EpochsStore, pending::PendingStore, state::StateStore, EpochStoreReader,
-        EpochStoreWriter, LatestCertificateHeaders, PendingCertificateReader,
+        epochs::EpochsStore, pending::PendingStore, state::StateStore, CertificateStages,
+        EpochStoreReader, EpochStoreWriter, LatestCertificateHeaders, PendingCertificateReader,
         PendingCertificateWriter, PerEpochReader, PerEpochWriter, StateReader, StateWriter,
         UpdateEvenIfAlreadyPresent, UpdateStatusToCandidate,
     },
@@ -25,9 +25,9 @@ use agglayer_storage::{
     },
 };
 use agglayer_types::{
-    Certificate, CertificateHeader, CertificateId, CertificateIndex, CertificateStatus, Digest,
-    EpochNumber, ExecutionMode, Height, LocalNetworkStateData, NetworkId, Proof, SettlementJobId,
-    SettlementTxHash,
+    Certificate, CertificateHeader, CertificateId, CertificateIndex, CertificateStatus,
+    CertificateStatusError, Digest, EpochNumber, ExecutionMode, Height, LocalNetworkStateData,
+    NetworkId, Proof, SettlementJobId, SettlementTxHash,
 };
 use arc_swap::ArcSwap;
 use futures_util::poll;
@@ -479,11 +479,16 @@ async fn test_certificate_orchestrator_can_stop() {
     assert!(orchestrator.spawned_network_tasks.is_empty());
 }
 
-/// Startup resumes only the networks with a proven certificate: the
-/// settled-only and pending-only networks, listed first, spawn no task, and
-/// the proven one's initialization failure stops startup.
+/// Startup skips the settled-only network and initializes the network with
+/// only a pending pointer, whatever that certificate's status. A state read
+/// failure for the network with a proven pointer then stops startup.
+#[rstest::rstest]
+#[case::pending(CertificateStatus::Pending)]
+#[case::in_error(CertificateStatus::error(CertificateStatusError::InternalError("failed".into())))]
 #[tokio::test]
-async fn startup_propagates_proven_network_initialization_storage_failure() {
+async fn startup_initializes_pending_network_and_reports_proven_network_read_failure(
+    #[case] pending_status: CertificateStatus,
+) {
     let network_id = NetworkId::new(3);
     let certificate_id = CertificateId::new([3; 32].into());
     let header = |network_id: NetworkId, certificate_id, status| CertificateHeader {
@@ -524,7 +529,7 @@ async fn startup_propagates_proven_network_initialization_storage_failure() {
                         pending: Some(header(
                             NetworkId::new(2),
                             CertificateId::new([2; 32].into()),
-                            CertificateStatus::Pending,
+                            pending_status,
                         )),
                         ..Default::default()
                     },
@@ -542,6 +547,16 @@ async fn startup_propagates_proven_network_initialization_storage_failure() {
                 ),
             ]))
         });
+    state_store
+        .expect_read_local_network_state()
+        .with(eq(NetworkId::new(2)))
+        .once()
+        .return_once(|_| Ok(None));
+    state_store
+        .expect_get_latest_certificate_headers()
+        .with(eq(NetworkId::new(2)), eq(CertificateStages::SETTLED))
+        .once()
+        .return_once(|_, _| Ok(LatestCertificateHeaders::default()));
     state_store
         .expect_read_local_network_state()
         .with(eq(network_id))
@@ -661,6 +676,56 @@ async fn test_epoch_rollovers_are_ordered() {
         orchestrator.current_epoch.load().get_epoch_number(),
         EpochNumber::new(3)
     );
+}
+
+// Opening the next epoch fails after the closing one is packed: the node
+// must stop instead of adding certificates to the packed epoch.
+#[tokio::test]
+async fn test_next_epoch_open_failure_stops_the_node() {
+    let mut closing_epoch = MockPerEpochStore::new();
+    closing_epoch
+        .expect_start_packing()
+        .once()
+        .returning(|| Ok(()));
+    closing_epoch
+        .expect_get_end_checkpoint()
+        .once()
+        .returning(BTreeMap::new);
+    let mut epochs_store = MockEpochsStore::new();
+    epochs_store
+        .expect_open_with_start_checkpoint()
+        .once()
+        .returning(|_, _| {
+            Err(agglayer_storage::error::Error::Unexpected(
+                "open failed".to_string(),
+            ))
+        });
+
+    let clock = clock();
+    let clock_sender = clock.get_sender();
+    let (_data_sender, data_receiver) = mpsc::channel(1);
+    let cancellation_token = CancellationToken::new();
+    let mut orchestrator = CertificateOrchestrator::try_new(
+        clock,
+        data_receiver,
+        cancellation_token.clone(),
+        mocks::MockCertifier::new(),
+        Arc::new(MockPendingStore::new()),
+        Arc::new(epochs_store),
+        Arc::new(ArcSwap::new(Arc::new(closing_epoch))),
+        Arc::new(MockStateStore::new()),
+        Arc::new(MockSettlementServiceTrait::new()),
+    )
+    .expect("Unable to create orchestrator");
+
+    clock_sender
+        .send(agglayer_clock::Event::EpochEnded(EpochNumber::new(1)))
+        .expect("the orchestrator must subscribe to the clock");
+
+    tokio::time::timeout(Duration::from_secs(5), &mut orchestrator)
+        .await
+        .expect("the orchestrator must stop after a failed rollover");
+    assert!(cancellation_token.is_cancelled());
 }
 
 // A certificate received after an EpochEnded is stored for next epoch

@@ -150,12 +150,11 @@ Settlement also writes the network type; pending and proven writes leave it unto
 
 Submission reuses the pending store's height check and rejects changes to settled certificates.
 Persisted header identity and proof-completion inputs are trusted.
-It uses the existing insertion order: legacy pending pointer, certificate body, then header
-and cached pending pointer together in one state DB batch.
+It writes the legacy pending pointer and the certificate body in one pending DB batch,
+then the header and cached pending pointer together in one state DB batch.
 That batch creates a missing header or preserves its metadata while updating its status.
 The state store requests any submission backup after the batch succeeds.
-The legacy pending pointer lands before the body and the header;
-only the legacy writer's own height check reads it.
+During submission, only the pending writer's height check reads the legacy pending pointer.
 Explicit overrides retain the ability to move a pointer backwards.
 Admin force-push uses the same submission updater,
 including initial header creation for a certificate that has no header yet.
@@ -196,7 +195,7 @@ No completion flag records this.
 
 Every runtime reader of a latest certificate pointer uses `network_info_cf`:
 the `getNetworkInfo`, latest-known, latest-pending, and latest-settled certificate header requests,
-the orchestrator's startup discovery of networks with a proven certificate
+the orchestrator's startup discovery of networks with a pending or proven certificate
 and each network task's settled height,
 and the native network metrics at startup and after an admin pending override.
 None of them reads the legacy indexes, and nothing at runtime compares the two or repairs one from the other.

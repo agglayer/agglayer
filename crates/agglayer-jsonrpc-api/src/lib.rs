@@ -20,7 +20,7 @@ use hyper::StatusCode;
 use jsonrpsee::{
     core::async_trait,
     proc_macros::rpc,
-    server::{HttpBody, PingConfig, ServerBuilder},
+    server::{HttpBody, ServerBuilder},
 };
 use tower_http::{compression::CompressionLayer, cors::CorsLayer};
 use tracing::{info, warn};
@@ -116,7 +116,7 @@ where
         let config = self.rpc_service.config();
 
         // Create the RPC server.
-        let mut server_builder = ServerBuilder::new()
+        let server_builder = ServerBuilder::new()
             // Set the maximum request body size. The default is 10MB.
             .max_request_body_size(config.rpc.max_request_body_size)
             // Set the maximum response body size. The default is 10MB.
@@ -129,13 +129,6 @@ where
                 Some(0) => jsonrpsee::server::BatchRequestConfig::Disabled,
                 Some(n) => jsonrpsee::server::BatchRequestConfig::Limit(n),
             });
-
-        // Enable WebSocket ping/pong with the configured interval.
-        // By default, pings are disabled.
-        if let Some(duration) = config.rpc.ping_interval {
-            server_builder =
-                server_builder.enable_ws_ping(PingConfig::default().ping_interval(duration));
-        }
 
         // Create a CORS middleware to allow cross-origin requests.
         let cors = CorsLayer::new()
