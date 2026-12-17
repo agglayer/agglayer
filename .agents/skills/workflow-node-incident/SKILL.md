@@ -18,8 +18,7 @@ Read the runbook section for the case before you act on it.
 ## Rules
 
 - Classify every call before you run it:
-  1. Read: `admin_get*`, `admin_list*`, `interop_get*`, `GET /health`, `cast` reads of L1, logs,
-     and metrics.
+  1. Read: `admin_get*`, `admin_list*`, `interop_get*`, `cast` reads of L1, logs, and metrics.
      Run these on your own.
   2. Write: every other call, including the other `admin_*` methods, `interop_send*`, any L1
      transaction, a config change, and restarting the node or aggsender.
@@ -43,7 +42,7 @@ The L1 URLs can carry an API key: `cast` prints them in transport errors, and th
 `l1.ws-node-url` at startup.
 Ask the operator to export `L1_RPC_URL` before starting your session.
 Never print it.
-Run every L1 read the way step 2 of the fee ceiling case in the settlement runbook does:
+Run every L1 read the way step 2 of Scenario 7 in the settlement runbook does:
 `set -o pipefail;` before `cast`, and `2>&1 | sed -E 's#[[:alpha:]]+://[^[:space:]]+#<url>#g'`
 after it.
 Pass node logs through the same `sed` before you show or report them.
@@ -56,7 +55,6 @@ cast rpc --rpc-url "$ADMIN_RPC_URL" admin_listSettlementJobs
 cast rpc --rpc-url "$ADMIN_RPC_URL" admin_getSettlementJob "$JOB_ID"
 cast rpc --rpc-url "$RPC_URL" interop_getLatestSettledCertificateHeader "$NETWORK_ID"
 cast rpc --rpc-url "$RPC_URL" interop_getLatestPendingCertificateHeader "$NETWORK_ID"
-curl -s "${RPC_URL%/}/health"
 ```
 
 ## Operator loop
@@ -100,35 +98,25 @@ Pick the first case that matches:
 7. The job is `pending`, `hasLiveTask: true`, and its newest attempt has a
    `submissionTimeUnixSecs` older than `retry-on-not-included-on-l1.max-interval`
    (10 minutes by default): check the [fee ceiling case](#fee-ceiling-case).
-   A mined transaction waiting for its confirmations looks the same; its step 2 tells them apart.
+   A mined transaction waiting for its confirmations looks the same; its step 3 tells them apart.
 8. A recorded attempt or job result is wrong: Scenario 5.
 9. Anything else: find the case in the settlement runbook table "Choose the recovery path".
    If none matches, report the evidence and hand over to the operator.
 
 ## Fee ceiling case
 
-Settlement runbook: "Attempt stuck at the fee ceiling", under Scenario 4.
+Settlement runbook, Scenario 7.
 Abort and reload cannot fix it: the node keeps its ceilings until a restart.
 Follow its steps; hand over where it says the case does not apply.
 
-- Steps 1 and 2 only read: run them, then pick the fix as step 3 says.
+- Steps 1 to 3 only read: run them.
   Show the job ID, `attemptNumber`, `senderWallet`, `nonce`, both fees, both ceilings, and every
   `cast` output with its time.
-- Step 4, the mark: in the approval, give the node's `version` from `/health`, say the attempt
-  is missing from this L1 endpoint, not from every mempool, and that only one transaction can
-  land at that nonce.
-  Propose this call:
-
-  ```sh
-  cast rpc --rpc-url "$ADMIN_RPC_URL" admin_markSettlementAttemptDefinitelyFailed \
-    "$JOB_ID" "$ATTEMPT_NUMBER" "missed by the settlement RPC three times at the fee ceiling"
-  ```
-
 - When step 3 says to wait, report that and read again later.
-  Propose step 5 only if the operator says the job cannot wait: new values for the ceilings that
+  Propose step 4 only if the operator says the job cannot wait: new values for the ceilings that
   block, a config change, and a node restart.
-- After step 4 or 5, on each read of the job: if it shows `status: "completed"`, report its
-  `jobResult.outcome`; if it has a `certificateId`, read `interop_getCertificateHeader` for it
+- After a re-send or step 4, on each read of the job: if it shows `status: "completed"`, report
+  its `jobResult.outcome`; if it has a `certificateId`, read `interop_getCertificateHeader` for it
   and report its `status`; then stop: only `success` means the job settled.
   The task saves a new attempt before it broadcasts it, so a new attempt alone is only progress.
   If new attempts keep getting a client error `result`, report the evidence and hand over.
