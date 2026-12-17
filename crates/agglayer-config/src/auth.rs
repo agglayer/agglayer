@@ -181,7 +181,7 @@ impl<'de> Deserialize<'de> for GcpKmsConfig {
 struct IntermediateAuthConfig {
     #[serde(default)]
     local: Option<LocalConfig>,
-    #[serde(default)]
+    #[serde(default, rename = "gcp-kms", alias = "gcpkms")]
     gcpkms: Option<GcpKmsConfig>,
     #[serde(default, alias = "PrivateKeys")]
     private_keys: Option<Vec<PrivateKey>>,

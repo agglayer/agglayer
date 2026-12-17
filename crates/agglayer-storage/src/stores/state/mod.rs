@@ -107,6 +107,7 @@ impl StateStore {
                                 .db()
                                 .keys::<CertificateHeaderColumn>()?
                                 .next()
+                                .transpose()?
                                 .is_none(),
                             "the state database holds certificates, so migrating it needs the \
                              pending and epoch stores to backfill network info"
@@ -801,8 +802,7 @@ impl StateReader for StateStore {
         Ok(self
             .db
             .keys::<crate::columns::disabled_networks::DisabledNetworksColumn>()?
-            .filter_map(|v| v.ok())
-            .collect())
+            .collect::<Result<_, _>>()?)
     }
 
     fn get_certificate_header(

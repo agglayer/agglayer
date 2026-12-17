@@ -834,10 +834,8 @@ impl<
             // forward. Wait for the next external event or for the
             // next deadline.
             let timeout = self
-                .next_overall_deadline()
-                .expect("There is at least one attempt but no deadline")
-                .duration_since(SystemTime::now())
-                .unwrap_or_else(|_| Duration::from_secs(0));
+                .next_wake_delay(SystemTime::now())
+                .expect("There is at least one attempt but no deadline");
             let _ =
                 tokio::time::timeout(timeout, self.wait_for_any_nonce_on_l1(&not_included_on_l1))
                     .await;
@@ -1044,10 +1042,14 @@ impl<
             .unwrap_or(last_attempt.attempt.submission_time)
     }
 
-    fn next_overall_deadline(&self) -> Option<SystemTime> {
+    /// Returns the shortest delay across tracked nonces. Each past deadline
+    /// counts as one initial transient retry interval, to avoid a busy loop.
+    fn next_wake_delay(&self, now: SystemTime) -> Option<Duration> {
+        let past_deadline_delay = self.tx_config.retry_on_transient_failure.initial_interval;
         self.attempts
             .keys()
             .map(|(wallet, nonce)| self.next_attempt_deadline_for_nonce(*wallet, *nonce))
+            .map(|deadline| deadline.duration_since(now).unwrap_or(past_deadline_delay))
             .min()
     }
 

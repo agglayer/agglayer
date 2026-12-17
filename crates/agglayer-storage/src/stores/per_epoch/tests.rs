@@ -125,6 +125,38 @@ fn seed_epoch_checkpoints(path: &std::path::Path, network_id: NetworkId, height:
 }
 
 #[rstest]
+#[case::start_checkpoint(StartCheckpointColumn::COLUMN_FAMILY_NAME, NetworkId::new(1).encode().unwrap())]
+#[case::end_checkpoint(EndCheckpointColumn::COLUMN_FAMILY_NAME, NetworkId::new(1).encode().unwrap())]
+#[case::latest_certificate(
+    CertificatePerIndexProtoColumn::COLUMN_FAMILY_NAME,
+    CertificateIndex::ZERO.encode().unwrap()
+)]
+fn startup_rejects_corrupt_epoch_row(#[case] column: &str, #[case] key: Vec<u8>) {
+    let tmp = TempDBDir::new();
+    let config = Arc::new(Config::new(&tmp.path));
+    let epoch = EpochNumber::ZERO;
+    {
+        let db = PerEpochStore::<(), ()>::init_db(&config.storage.epoch_db_path(epoch)).unwrap();
+        let cf = db.raw_rocksdb().cf_handle(column).unwrap();
+        db.raw_rocksdb().put_cf(&cf, key, [0xff]).unwrap();
+    }
+
+    let result = PerEpochStore::try_open(
+        config,
+        epoch,
+        Arc::new(()),
+        Arc::new(()),
+        None,
+        BackupClient::noop(),
+    );
+
+    assert!(matches!(
+        result,
+        Err(Error::DBError(crate::storage::DBError::CodecError(_)))
+    ));
+}
+
+#[rstest]
 fn add_certificate_writes_proto_bytes_to_epoch_store(
     store: PerEpochStore<PendingStore, StateStore>,
 ) {

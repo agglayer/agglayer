@@ -23,7 +23,7 @@ use tokio::{
     task::JoinHandle,
 };
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
-use tracing::{debug, error, warn};
+use tracing::{debug, error, info, warn};
 
 mod certificate_task;
 mod certifier;
@@ -200,13 +200,14 @@ where
             settlement_service,
         )?;
 
-        // Try to spawn the certifier tasks for the next height of each network
-        // with a proven certificate.
+        // Start the network tasks of networks with a pending or proven
+        // pointer, so they check their next height without waiting for a new
+        // submission.
         let networks = state_store
             .get_all_latest_certificate_headers_async()
             .await?;
         for (network_id, headers) in networks {
-            if headers.proven.is_some() {
+            if headers.pending.is_some() || headers.proven.is_some() {
                 orchestrator
                     .spawn_initialized_network_task(network_id)
                     .await?;
@@ -350,28 +351,15 @@ where
     ) -> JoinHandle<Result<PerEpochStore, Error>> {
         let closing_epoch = self.current_epoch.load_full();
         let epochs_store = self.epochs_store.clone();
-        let cancellation_token = self.cancellation_token.clone();
         spawn_blocking_in_current_span(move || {
-            if let Err(error) = closing_epoch.start_packing() {
-                error!("Failed to pack the epoch {}: {:?}", epoch, error);
-
-                match error {
-                    agglayer_storage::error::Error::AlreadyPacked(_) => {}
-                    agglayer_storage::error::Error::DBError(error) => {
-                        let msg =
-                            format!("CRITICAL error during packing of epoch {epoch}: {error}",);
-                        error!(msg);
-                        cancellation_token.cancel();
-                        return Err(Error::InternalError(msg));
-                    }
-
-                    // Other errors shouldn't happen
-                    error => {
-                        let msg =
-                            format!("CRITICAL error: Failed to pack the epoch {epoch}: {error:?}");
-                        error!(msg);
-                        return Err(Error::InternalError(msg));
-                    }
+            match closing_epoch.start_packing() {
+                Ok(()) => {}
+                Err(agglayer_storage::error::Error::AlreadyPacked(packed_epoch)) => {
+                    info!(epoch = %packed_epoch, "Epoch already packed, continuing rollover");
+                }
+                Err(error) => {
+                    error!(%error, "CRITICAL error: Failed to pack the epoch {epoch}");
+                    return Err(error.into());
                 }
             }
 
@@ -430,7 +418,15 @@ where
                             debug!("Successfully rolled over the epoch");
                             self.current_epoch.store(Arc::new(new_epoch));
                         }
-                        Err(error) => error!("Error during epoch rollover: {error:?}"),
+                        Err(error) => {
+                            // Stop before adding more certificates to an
+                            // epoch that may already be packed. Startup runs
+                            // the epoch synchronization before the
+                            // orchestrator.
+                            error!("Error during epoch rollover, shutting down: {error:?}");
+                            self.cancellation_token.cancel();
+                            return Poll::Ready(());
+                        }
                     }
                 }
             }

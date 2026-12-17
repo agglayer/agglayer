@@ -33,7 +33,6 @@ where
     L1Rpc: RollupContract + AggchainContract + L1TransactionFetcher + Send + Sync + 'static,
 {
     #[instrument(skip(self, request), level = "debug", fields(
-        certificate_id = tracing::field::Empty,
         client = crate::client_info_from_metadata(request.metadata())
     ))]
     async fn submit_certificate(

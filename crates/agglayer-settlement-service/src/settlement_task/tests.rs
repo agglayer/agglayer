@@ -1206,6 +1206,33 @@ async fn run_finishes_interrupted_completion_before_other_nonces() {
     assert_eq!(job_result.contract_call_result, stored_result);
 }
 
+#[tokio::test(start_paused = true)]
+async fn run_waits_instead_of_spinning_when_a_due_nonce_is_skipped() {
+    // The nonce's resubmission deadline is long past, but the previous nonce
+    // is not mined yet, so the loop skips it. It must then wait rather than
+    // restart at once and spin on L1 reads.
+    let wallet = test_signer().address();
+    let nonce = Nonce(5);
+    let asserter = Asserter::new();
+    for _ in 0..3 {
+        asserter.push_success(&serde_json::Value::Null);
+    }
+    let (provider, requests) = mk_recording_provider(asserter);
+    let attempts = attempts_with_results(wallet, nonce, [None]);
+    let (_control_handle, control) = TaskControlHandle::new(&CancellationToken::new());
+    let mut task = SettlementTask {
+        control,
+        ..mk_task_with_provider(provider, Arc::new(MockStateStore::new()), attempts)
+    };
+
+    let run = tokio::time::timeout(Duration::from_millis(200), task.run()).await;
+    assert!(run.is_err(), "the job cannot complete");
+
+    // One scan reads the nonce and its predecessor, then the wait polls the
+    // nonce once.
+    assert_eq!(requests.lock().unwrap().len(), 3);
+}
+
 #[tokio::test]
 async fn run_records_external_nonce_use_before_completing_with_revert() {
     let external_wallet = Address::from([2; 20]);
@@ -1955,6 +1982,28 @@ fn deadline_is_last_submission_plus_policy_backoff(
     assert_eq!(
         task.next_attempt_deadline_for_nonce(wallet, nonce),
         SystemTime::UNIX_EPOCH + Duration::from_secs(expected_secs),
+    );
+}
+
+#[rstest]
+#[case::future_deadline_sooner(55, 5)]
+#[case::past_deadline_retry_sooner(45, 10)]
+fn wake_delay_is_the_sooner_of_deadline_and_past_deadline_retry(
+    #[case] now_secs: u64,
+    #[case] expected_secs: u64,
+) {
+    let wallet = Address::from([9; 20]);
+    // Both attempts are stamped at UNIX_EPOCH: the client error retries after
+    // the 10s transient interval, the pending one after the 60s
+    // non-inclusion interval.
+    let mut attempts = attempts_with_results(wallet, Nonce(0), [Some(mk_client_error(1))]);
+    attempts.extend(attempts_with_results(wallet, Nonce(1), [None]));
+    let task = mk_task(Arc::new(MockStateStore::new()), attempts);
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(now_secs);
+
+    assert_eq!(
+        task.next_wake_delay(now),
+        Some(Duration::from_secs(expected_secs))
     );
 }
 

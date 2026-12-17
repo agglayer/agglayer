@@ -17,41 +17,33 @@ fn main() -> eyre::Result<()> {
     let cli = Cli::parse();
 
     match cli.cmd {
-        cli::Commands::Run { cfg } => agglayer_node::main(cfg, &version(), None)?,
+        cli::Commands::Run { config_path } => agglayer_node::main(config_path, &version(), None)?,
         cli::Commands::Config { base_dir } => println!(
             "{}",
             toml::to_string_pretty(&agglayer_config::Config::new(&base_dir))
                 .context("Failed to serialize Config to TOML")?
         ),
         cli::Commands::ValidateConfig { path } => {
-            match agglayer_config::Config::try_load(path.as_path()) {
-                Ok(config) => {
-                    if let Some(outbound) = &config.outbound {
-                        eprintln!("warning: {}", outbound.ignored_config_warning());
-                    }
-                    if let Some(warning) = config.stale_sendtx_sections_warning() {
-                        eprintln!("warning: {warning}");
-                    }
-                    println!(
-                        "{}",
-                        toml::to_string_pretty(&config)
-                            .context("Failed to serialize ValidateConfig to TOML")?
-                    );
-                }
-                Err(error) => eprintln!("{error}"),
+            let config =
+                agglayer_config::Config::try_load(path.as_path()).unwrap_or_else(|error| {
+                    eprintln!("{error}");
+                    exit(1);
+                });
+            if let Some(outbound) = &config.outbound {
+                eprintln!("warning: {}", outbound.ignored_config_warning());
             }
+            if let Some(warning) = config.stale_sendtx_sections_warning() {
+                eprintln!("warning: {warning}");
+            }
+            println!(
+                "{}",
+                toml::to_string_pretty(&config)
+                    .context("Failed to serialize ValidateConfig to TOML")?
+            );
         }
         cli::Commands::Vkey => {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()?
-                .block_on(async move {
-                    let vkey_hex = compute_program_vkey(ELF).await;
-                    match vkey_hex {
-                        Ok(vkey_hex) => println!("{vkey_hex}"),
-                        Err(error) => eprintln!("{error:?}"),
-                    }
-                });
+            let vkey_hex = tokio::runtime::Runtime::new()?.block_on(compute_program_vkey(ELF))?;
+            println!("{vkey_hex}");
         }
 
         cli::Commands::VkeySelector => {
@@ -60,22 +52,20 @@ fn main() -> eyre::Result<()> {
             println!("0x{vkey_selector_hex}");
         }
 
-        cli::Commands::Backup(cli::Backup::List { config_path: cfg }) => {
-            let cfg = agglayer_config::Config::try_load(&cfg)?;
+        cli::Commands::Backup(cli::Backup::List { config_path }) => {
+            let cfg = agglayer_config::Config::try_load(&config_path)?;
 
             if let BackupConfig::Enabled { path, .. } = cfg.storage.backup {
-                match agglayer_storage::backup::BackupEngine::list_backups(&path) {
-                    Ok(result) => println!("{}", serde_json::to_string(&result).unwrap()),
-                    Err(error) => eprintln!("{error}"),
-                }
+                let report = agglayer_storage::backup::BackupEngine::list_backups(&path)?;
+                println!("{}", serde_json::to_string(&report)?);
             }
         }
 
         cli::Commands::Backup(cli::Backup::Restore {
-            config_path: cfg,
+            config_path,
             db_versions,
         }) => {
-            let cfg = agglayer_config::Config::try_load(&cfg)?;
+            let cfg = agglayer_config::Config::try_load(&config_path)?;
 
             if let BackupConfig::Enabled { ref path, .. } = cfg.storage.backup {
                 for (db_kind, version) in db_versions {

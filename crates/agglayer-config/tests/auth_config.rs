@@ -63,6 +63,12 @@ fn auth_update() {
     assert_eq!(gkms.pp_settlement_key_version, Some(3));
 
     assert_toml_snapshot!(config);
+
+    // The serialized form loads back.
+    let serialized = toml::to_string(&config.auth).unwrap();
+    let deserialized: AuthConfig = toml::from_str(&serialized).unwrap();
+
+    assert_eq!(deserialized, config.auth);
 }
 
 #[test]

@@ -126,13 +126,17 @@ where
                 }
             }
 
-            // Then record it to the database
-            if let Err(error) = self
-                .set_status(CertificateStatus::error(error.clone()))
-                .await
-            {
-                error!(?error, "Failed to update certificate status in database");
-            };
+            // Then record it to the database. A certificate loaded in error
+            // already holds this error: writing it back could undo a
+            // resubmission that reset it to pending in the meantime.
+            if !matches!(self.header.status, CertificateStatus::InError { .. }) {
+                if let Err(error) = self
+                    .set_status(CertificateStatus::error(error.clone()))
+                    .await
+                {
+                    error!(?error, "Failed to update certificate status in database");
+                }
+            }
 
             self.send_to_network_task(NetworkTaskMessage::CertificateErrored {
                 height: self.header.height,

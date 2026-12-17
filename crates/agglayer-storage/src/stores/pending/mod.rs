@@ -1,6 +1,7 @@
 use std::{path::Path, sync::Arc};
 
 use agglayer_types::{Certificate, CertificateId, Height, NetworkId, Proof};
+use rocksdb::WriteBatch;
 
 use super::{PendingCertificateReader, PendingCertificateWriter};
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
         proof_per_certificate::ProofPerCertificateColumn,
     },
     error::Error,
-    network_metrics::{NetworkMetricsGuard, NetworkStage},
+    network_metrics::NetworkStage,
     schema::{Codec as _, ColumnDescriptor, ColumnSchema as _},
     storage::{DBError, DB},
     NetworkMetrics,
@@ -66,22 +67,6 @@ impl PendingStore {
             Arc::new(Self::init_db(path)?),
             network_metrics,
         ))
-    }
-
-    fn set_latest_pending_certificate_per_network_ungated(
-        &self,
-        metrics: &mut NetworkMetricsGuard<'_>,
-        network_id: &NetworkId,
-        height: &Height,
-        certificate_id: &CertificateId,
-        prometheus_height: i64,
-    ) -> Result<(), Error> {
-        self.db.put::<LatestPendingCertificatePerNetworkColumn>(
-            network_id,
-            &PendingCertificate(*certificate_id, *height),
-        )?;
-        metrics.pending_written(*network_id, *certificate_id, prometheus_height);
-        Ok(())
     }
 
     fn decode_readable_proof(certificate_id: CertificateId, bytes: &[u8]) -> Result<Proof, Error> {
@@ -147,13 +132,12 @@ impl PendingCertificateWriter for PendingStore {
     ) -> Result<(), Error> {
         let prometheus_height = NetworkMetrics::prometheus_height(*height);
         let mut metrics = self.network_metrics.mutation();
-        self.set_latest_pending_certificate_per_network_ungated(
-            &mut metrics,
+        self.db.put::<LatestPendingCertificatePerNetworkColumn>(
             network_id,
-            height,
-            certificate_id,
-            prometheus_height,
-        )
+            &PendingCertificate(*certificate_id, *height),
+        )?;
+        metrics.pending_written(*network_id, *certificate_id, prometheus_height);
+        Ok(())
     }
 
     fn insert_pending_certificate(
@@ -176,17 +160,24 @@ impl PendingCertificateWriter for PendingStore {
             }
         }
 
-        // TODO: make it batch
-        self.set_latest_pending_certificate_per_network_ungated(
-            &mut metrics,
-            &network_id,
-            &height,
-            &certificate.hash(),
-            prometheus_height,
+        let certificate_id = certificate.hash();
+        let pending_certificate = PendingCertificate(certificate_id, height);
+        let pending_key = PendingQueueKey(network_id, height);
+        let mut batch = WriteBatch::default();
+
+        self.db
+            .multi_insert_batch::<LatestPendingCertificatePerNetworkColumn>(
+                [(&network_id, &pending_certificate)],
+                &mut batch,
+            )?;
+        self.db.multi_insert_batch::<PendingQueueProtoColumn>(
+            [(&pending_key, certificate)],
+            &mut batch,
         )?;
-        Ok(self
-            .db
-            .put::<PendingQueueProtoColumn>(&PendingQueueKey(network_id, height), certificate)?)
+        self.db.write_batch(batch)?;
+
+        metrics.pending_written(network_id, certificate_id, prometheus_height);
+        Ok(())
     }
 
     fn insert_generated_proof(

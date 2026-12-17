@@ -76,11 +76,6 @@ pub struct RpcConfig {
     #[serde(skip_serializing_if = "crate::is_default")]
     pub batch_request_limit: Option<u32>,
 
-    /// The interval at which to send ping messages
-    #[serde(skip)]
-    #[serde_as(as = "Option<crate::with::HumanDuration>")]
-    pub ping_interval: Option<Duration>,
-
     /// Timeout for completion of an RPC request to the AggLayer node.
     #[serde_as(as = "crate::with::HumanDuration")]
     #[serde(default = "default_request_timeout")]
@@ -98,7 +93,6 @@ impl Default for RpcConfig {
             max_response_body_size: default_body_size(),
             max_connections: default_max_connections(),
             batch_request_limit: None,
-            ping_interval: None,
             request_timeout: default_request_timeout(),
         }
     }

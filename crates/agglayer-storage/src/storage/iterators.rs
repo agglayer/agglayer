@@ -52,11 +52,15 @@ impl<C: ColumnSchema> Iterator for KeysIterator<'_, C> {
             },
         }
 
-        // If the iterator is invalid, return None
+        // An invalid iterator can mean exhaustion or a RocksDB error.
+        // Yield the error once so callers can detect an incomplete scan.
         if !self.iter.valid() {
             self.status = IteratorStatus::Done;
 
-            return None;
+            return match self.iter.status() {
+                Ok(()) => None,
+                Err(error) => Some(Err(error.into())),
+            };
         }
 
         self.iter

@@ -197,8 +197,8 @@ pub trait PendingCertificateWriter: Send + Sync {
 
     fn remove_generated_proof(&self, certificate_id: &CertificateId) -> Result<(), Error>;
 
-    /// Persist the legacy pending pointer and certificate body. Production
-    /// submission calls this through `certificate_updater::submit`.
+    /// Atomically persist the legacy pending pointer and certificate body.
+    /// Production submission calls this through `certificate_updater::submit`.
     fn insert_pending_certificate(
         &self,
         network_id: NetworkId,
