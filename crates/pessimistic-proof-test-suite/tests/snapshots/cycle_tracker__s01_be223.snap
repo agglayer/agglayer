@@ -2,47 +2,46 @@
 source: crates/pessimistic-proof-test-suite/tests/cycle-tracker.rs
 expression: stats
 ---
-gas: 4050150
-opcode counts (2562181 total instructions):
-    607832 addi
-    348665 lbu
-    291494 sd
-    263913 ld
-    195582 sb
-    145887 bne
-    109631 xor
-     98675 beq
-     88537 bltu
-     61081 jalr
-     59300 or
-     58937 sll
-     53350 and
-     33296 add
-     30864 auipc
-     24140 srl
-     16775 bgeu
-     15957 sub
-      9714 jal
+gas: 4052985
+opcode counts (2567877 total instructions):
+    609272 addi
+    348684 lbu
+    291797 sd
+    264191 ld
+    195786 sb
+    149980 bne
+    109516 xor
+     98280 beq
+     84952 bltu
+     61139 jalr
+     59337 or
+     59018 sll
+     53033 and
+     32958 add
+     30893 auipc
+     24488 srl
+     17645 sub
+     16768 bgeu
+     13827 jal
       7241 sh
-      6422 lui
-      6370 srlw
+      6600 srlw
+      6258 lui
       5064 sw
-      3946 sltu
+      3751 sltu
       3617 ecall
-      3489 lw
+      3529 lw
       3027 lh
-      2239 addw
+      2242 addw
       1948 mulhu
-      1893 subw
-      1031 mul
+      1040 mul
        908 lhu
-       545 lwu
-       460 slt
-       291 lb
+       505 lwu
+       290 lb
+       230 slt
         48 sra
          6 sllw
+         5 bge
          4 blt
-         2 bge
 syscall counts (3571 total syscall instructions):
     1536 secp256k1_double
     1293 keccak_permute

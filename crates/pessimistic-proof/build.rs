@@ -1,7 +1,7 @@
 use agglayer_elf_build::ProgramBuilder;
 
 const SP1_GUEST_DOCKER_TAG: &str =
-    "v6.2.2@sha256:af8c2f46bb5e417c1c2fb939cd4397c75aa4f2439a9fd7c1f9ce2e0a693f6f6b";
+    "v6.10.0@sha256:d731d3c40e4e74f606b5203d2d54fca4ee398b00a023d23cc6a6506709af4905";
 
 pub fn main() -> eyre::Result<()> {
     color_eyre::install()?;
