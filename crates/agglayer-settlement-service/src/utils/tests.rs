@@ -547,6 +547,7 @@ fn transient_alloy_error_recognizes_request_timeouts_narrowly() {
     }
 
     for (code, message) in [
+        (-32000, "nonce too low"),
         (-32009, "invalid signature"),
         (-32000, "Request timed out"),
         (-32602, "Request timed out"),
@@ -559,6 +560,35 @@ fn transient_alloy_error_recognizes_request_timeouts_narrowly() {
         });
         assert!(!is_transient_alloy_error(&error));
     }
+}
+
+#[test]
+fn transient_alloy_error_retries_missing_answers_and_returns_rejections() {
+    let http = |status, body: &str| TransportErrorKind::http_error(status, body.to_owned());
+    let undecodable = |text: &str| -> TransportError {
+        RpcError::DeserError {
+            err: serde_json::from_str::<u64>(text).unwrap_err(),
+            text: text.to_owned(),
+        }
+    };
+    let revert = r#"{"jsonrpc":"2.0","id":1,"error":{"code":3,"message":"execution reverted"}}"#;
+
+    // No answer, or a rate limit: retried.
+    assert!(is_transient_alloy_error(&TransportErrorKind::custom_str(
+        "connection reset by peer"
+    )));
+    assert!(is_transient_alloy_error(&http(502, revert)));
+    assert!(is_transient_alloy_error(&http(429, "")));
+    assert!(is_transient_alloy_error(&undecodable(
+        "<html>Bad Gateway</html>"
+    )));
+
+    // An answer: returned at once.
+    assert!(!is_transient_alloy_error(&http(
+        500,
+        "<html>Internal Server Error</html>"
+    )));
+    assert!(!is_transient_alloy_error(&undecodable("1e400")));
 }
 
 #[tokio::test(start_paused = true)]
@@ -630,10 +660,12 @@ async fn retry_alloy_callback_until_success_retries_retryable_deser_errors() {
                 async move {
                     let attempt = attempts.fetch_add(1, Ordering::SeqCst);
                     if attempt < 2 {
+                        // Valid JSON, so only alloy's own parsing of the
+                        // body can make this retryable.
+                        let text = r#"{"error":{"code":429,"message":"too many requests"}}"#;
                         Err::<u64, _>(RpcError::DeserError {
-                            err: serde_json::from_str::<u64>("not json").unwrap_err(),
-                            text: r#"{"error":{"code":429,"message":"too many requests"}}"#
-                                .to_string(),
+                            err: serde_json::from_str::<u64>(text).unwrap_err(),
+                            text: text.to_string(),
                         })
                     } else {
                         Ok(9)

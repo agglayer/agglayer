@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use agglayer_config::Multiplier;
+use agglayer_config::{settlement_service::TxRetryPolicy, Multiplier};
 use agglayer_storage::{
     error::Error as StorageError, stores::EditEvenIfCompleted, tests::mocks::MockStateStore,
 };
@@ -734,7 +734,9 @@ async fn reload_and_restart_replaces_live_task_when_reload_finds_pending_job() {
         .try_send(TaskAdminCommand::ReloadAndRestart)
         .expect("the replacement control handle must reach the reloaded task");
 
-    cancellation_token.cancel();
+    // An abort through the handle registered before the reload must still
+    // stop the reloaded task.
+    stale_task_control_handle.cancel();
     wait_until(|| !service.has_live_task(job_id)).await;
 }
 
@@ -996,10 +998,11 @@ async fn admin_abort_pending_job_without_task_is_tagged_no_live_task() {
 }
 
 #[tokio::test]
-async fn panicked_task_deregisters_control_and_abort_reports_no_live_task() {
+async fn panicked_task_reloads_from_storage() {
     let mut store = MockStateStore::new();
     let job_id = mk_job_id(28);
     let job = mk_job(28);
+    let stored_result = mk_result(28, ContractCallOutcome::Success);
 
     store
         .expect_list_settlement_job_ids()
@@ -1010,11 +1013,14 @@ async fn panicked_task_deregisters_control_and_abort_reports_no_live_task() {
         .times(2)
         .withf(move |requested_job_id| requested_job_id == &job_id)
         .returning(move |_| Ok(Some(job.clone())));
+    // Startup finds the job pending; the reload after the panic finds it
+    // completed, which proves the task was reloaded from storage.
+    let mut results = [None, Some(stored_result.clone())].into_iter();
     store
         .expect_get_settlement_job_result()
         .times(2)
         .withf(move |requested_job_id| requested_job_id == &job_id)
-        .returning(|_| Ok(None));
+        .returning(move |_| Ok(results.next().expect("two result reads")));
     store
         .expect_list_settlement_attempt_results()
         .once()
@@ -1027,7 +1033,6 @@ async fn panicked_task_deregisters_control_and_abort_reports_no_live_task() {
         .return_once(|_| Ok(Vec::new()));
     // With no attempt, the task assigns a fresh nonce. L1 answers, but the
     // local nonce lookup fails, which is non-recoverable: the task panics.
-    // L1 errors cannot trigger this path, since reads retry every error.
     store
         .expect_max_settlement_nonce_for_wallet()
         .once()
@@ -1039,9 +1044,20 @@ async fn panicked_task_deregisters_control_and_abort_reports_no_live_task() {
 
     let anvil = alloy::node_bindings::Anvil::new().spawn();
     let provider = crate::utils::build_provider(&anvil);
+    let tx_config = SettlementTransactionConfig {
+        // The first wait is capped at `max_interval`, so the reload comes after
+        // 10ms, not 60s.
+        retry_on_transient_failure: TxRetryPolicy {
+            initial_interval: Duration::from_secs(60),
+            interval_multiplier_factor: Multiplier::from_u64_per_1000(2000),
+            max_interval: Duration::from_millis(10),
+            jitter: Duration::ZERO,
+        },
+        ..SettlementTransactionConfig::default()
+    };
     let service = SettlementService::start(
         SettlementServiceConfig::default(),
-        Arc::new(SettlementTransactionConfig::default()),
+        Arc::new(tx_config),
         Arc::new(provider),
         Arc::new(store),
         CancellationToken::new(),
@@ -1049,17 +1065,96 @@ async fn panicked_task_deregisters_control_and_abort_reports_no_live_task() {
     .await
     .expect("settlement service should start")
     .0;
-    wait_until(|| !service.has_live_task(job_id)).await;
 
-    let error = service
+    // The task has not run yet, so this is the watcher registered at startup:
+    // the one a certificate waiter holds across the panic.
+    let RetrievedSettlementResult::Pending(mut watcher) = service
+        .retrieve_settlement_result(job_id)
+        .await
+        .expect("the job should have a watcher")
+    else {
+        panic!("the job should still be pending");
+    };
+    let published = tokio::time::timeout(Duration::from_secs(10), watcher.wait_for_result())
+        .await
+        .expect("the watcher received no settlement result within 10s");
+    assert_eq!(published.unwrap(), stored_result);
+}
+
+#[tokio::test]
+async fn abort_ends_the_wait_after_a_task_panic() {
+    let mut store = MockStateStore::new();
+    let job_id = mk_job_id(43);
+    let job = mk_job(43);
+
+    store
+        .expect_list_settlement_job_ids()
+        .once()
+        .return_once(move || Ok(vec![job_id]));
+    // Loaded once at startup: the abort must end the wait before any reload.
+    store
+        .expect_get_settlement_job()
+        .once()
+        .return_once(move |_| Ok(Some(job)));
+    store
+        .expect_get_settlement_job_result()
+        .once()
+        .return_once(|_| Ok(None));
+    store
+        .expect_list_settlement_attempt_results()
+        .once()
+        .return_once(|_| Ok(Vec::new()));
+    store
+        .expect_list_settlement_attempts()
+        .once()
+        .return_once(|_| Ok(Vec::new()));
+    store
+        .expect_max_settlement_nonce_for_wallet()
+        .once()
+        .return_once(|_| {
+            Err(StorageError::UnprocessedAction(
+                "settlement nonce lookup failed".to_owned(),
+            ))
+        });
+
+    let anvil = alloy::node_bindings::Anvil::new().spawn();
+    let provider = crate::utils::build_provider(&anvil);
+    // A one-hour panic delay: only the abort can end the wait.
+    let tx_config = SettlementTransactionConfig {
+        retry_on_transient_failure: TxRetryPolicy {
+            initial_interval: Duration::from_secs(3600),
+            interval_multiplier_factor: Multiplier::from_u64_per_1000(2000),
+            max_interval: Duration::from_secs(3600),
+            jitter: Duration::ZERO,
+        },
+        ..SettlementTransactionConfig::default()
+    };
+    let service = SettlementService::start(
+        SettlementServiceConfig::default(),
+        Arc::new(tx_config),
+        Arc::new(provider),
+        Arc::new(store),
+        CancellationToken::new(),
+    )
+    .await
+    .expect("settlement service should start")
+    .0;
+
+    // The run's command channel closes when the panic drops it.
+    let task_control = service
+        .task_control(job_id)
+        .await
+        .expect("the job should be registered");
+    wait_until(|| task_control.is_closed()).await;
+    // Still registered while it waits, so an admin reload cannot spawn a
+    // second task for the job.
+    assert!(service.has_live_task(job_id));
+
+    service
         .admin_abort_task(job_id)
         .await
-        .expect_err("abort after task panic should report no live task");
-
-    assert_eq!(
-        error.downcast_ref::<RpcErrorCode>(),
-        Some(&RpcErrorCode::NoLiveTask)
-    );
+        .expect("abort should reach the waiting task");
+    wait_until(|| !service.has_live_task(job_id)).await;
 }
 
 #[tokio::test]

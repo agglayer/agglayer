@@ -178,9 +178,8 @@ fn required_settlement_head_number(receipt_block_number: u64, confirmations: usi
 /// Best-effort and metrics-only: error strings are matched case-insensitively
 /// on the substrings geth and its derivatives use (`nonce too low`, `...
 /// underpriced`), so another dialect, another language or a reworded message
-/// falls into `rpc`, as does a transport failure carrying no response. Never
-/// drive retry, settlement or persistence decisions off this guess; wait for
-/// structured error codes.
+/// falls into `rpc`, as does an HTTP error. Never drive retry, settlement or
+/// persistence decisions off this guess; wait for structured error codes.
 fn classify_attempt_error(error: &TransportError) -> SettlementAttemptErrorKind {
     let TransportError::ErrorResp(response) = error else {
         return SettlementAttemptErrorKind::Rpc;
@@ -557,6 +556,10 @@ impl<
         })
         .await
         .expect("settlement-job hydration task panicked")
+    }
+
+    pub(crate) fn cancellation_token(&self) -> &CancellationToken {
+        &self.control.cancellation_token
     }
 
     pub async fn run(&mut self) -> SettlementTaskRunResult {
@@ -1643,11 +1646,10 @@ impl<
         // on-chain transaction.
         let encoded_tx = tx.encoded_2718();
 
-        // Retry only allowlisted transient failures: unlike a read, a
-        // broadcast error can be a definite rejection, which is recorded as a
-        // `ClientError` instead. The returned pending-transaction handle is
-        // dropped on purpose: this helper must never wait for
-        // inclusion or settlement.
+        // Retry until L1 answers: unlike a read, a broadcast error can be a
+        // definite rejection, which is recorded as a `ClientError` instead.
+        // The returned pending-transaction handle is dropped on purpose: this
+        // helper must never wait for inclusion or settlement.
         let submission = crate::utils::retry_alloy_callback_until_success(
             &self.tx_config.retry_on_transient_failure,
             &self.control.cancellation_token,

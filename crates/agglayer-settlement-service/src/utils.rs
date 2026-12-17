@@ -245,8 +245,8 @@ pub(crate) fn transport_log_level(error: &TransportError) -> Level {
     }
 }
 
-/// Calls an alloy callback until it succeeds, retrying on transient transport
-/// and JSON-RPC errors.
+/// Calls an alloy callback until it succeeds, retrying the errors
+/// [`is_transient_alloy_error`] accepts.
 ///
 /// Only for calls where an error can be a definite answer: the settlement
 /// broadcast and gas estimation. L1 reads use
@@ -271,29 +271,36 @@ where
     .await
 }
 
-/// Allowlist of errors known to be transient. It is incomplete by nature, so
-/// it only drives [`retry_alloy_callback_until_success`].
+/// Whether to retry a write (gas estimation, broadcast): yes when the node
+/// gave no answer, or an answer that asks for a retry.
+///
+/// No answer: a transport failure without an HTTP status (connection reset,
+/// DNS, TLS, timeout), a timeout or gateway status (408, 502, 503, 504)
+/// whatever its body, or a 2xx body that is not JSON. A JSON-RPC error is
+/// the node's answer: it ends the call unless it is a `-32009` timeout or
+/// alloy's [`RateLimitRetryPolicy`] retries it. Any other HTTP status ends it
+/// too, except what that policy retries.
 fn is_transient_alloy_error(error: &TransportError) -> bool {
-    RateLimitRetryPolicy::default().should_retry(error) || is_request_timeout_error(error)
-}
-
-fn is_request_timeout_error(error: &TransportError) -> bool {
-    // HTTP 408 and 504 have standardized timeout semantics, unlike JSON-RPC
-    // server error codes, so they are sufficient without inspecting the body.
-    if error
-        .as_transport_err()
-        .and_then(|error| error.as_http_error())
-        .is_some_and(|error| matches!(error.status, 408 | 504))
-    {
-        return true;
-    }
-
-    // -32009 is in JSON-RPC's implementation-defined server-error range and
-    // has non-timeout meanings in some clients. Require timeout semantics too
-    // when a provider returns it as a regular JSON-RPC error response.
-    error.as_error_resp().is_some_and(|error| {
-        error.code == -32009 && message_describes_timeout(error.message.as_ref())
-    })
+    let retry = match error {
+        TransportError::Transport(kind) => kind
+            .as_http_error()
+            .is_none_or(|http| matches!(http.status, 408 | 502..=504)),
+        // `text` is a lossy UTF-8 copy of the HTTP body, or the raw JSON
+        // result. Judge it, not the decode error: valid JSON that fails typed
+        // decoding (e.g. a number out of range) is an answer, and retrying it
+        // would never end.
+        TransportError::DeserError { text, .. } => {
+            serde_json::from_str::<serde::de::IgnoredAny>(text).is_err()
+        }
+        // -32009 is in JSON-RPC's implementation-defined server-error range and
+        // has non-timeout meanings in some clients. Require timeout semantics
+        // too.
+        TransportError::ErrorResp(answer) => {
+            answer.code == -32009 && message_describes_timeout(answer.message.as_ref())
+        }
+        _ => false,
+    };
+    retry || RateLimitRetryPolicy::default().should_retry(error)
 }
 
 fn message_describes_timeout(message: &str) -> bool {
@@ -318,7 +325,7 @@ fn message_describes_timeout(message: &str) -> bool {
     false
 }
 
-fn random_jitter(max_jitter: Duration) -> Duration {
+pub(crate) fn random_jitter(max_jitter: Duration) -> Duration {
     if max_jitter.is_zero() {
         return Duration::ZERO;
     }

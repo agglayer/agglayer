@@ -242,7 +242,7 @@ pub(crate) trait AdminAgglayer {
     ///
     /// A live task reloads in place. The command is queued, not a wake-up: it
     /// takes effect at the task's next control check and does not interrupt a
-    /// wait in progress. If the task is gone after an abort, panic, or failed
+    /// wait in progress. If the task is gone after an abort or a failed
     /// in-task reload, the pending job is loaded from storage and a fresh task
     /// and result watcher are spawned. Together with
     /// `admin_abortSettlementTask`, this completes the abort, inspect/fix,
@@ -253,8 +253,12 @@ pub(crate) trait AdminAgglayer {
     ///
     /// Unknown job IDs return `RpcErrorCode::NotFound`'s `-10008` code;
     /// completed jobs return `RpcErrorCode::AlreadyCompleted`'s code; and a
-    /// full task command queue, task teardown in progress, or failed storage
-    /// reload returns `RpcErrorCode::Unavailable`'s code.
+    /// full or closed task command queue, cancellation in progress, or a
+    /// failure to reload a pending job without a task returns
+    /// `RpcErrorCode::Unavailable`'s code. A storage error while first checking
+    /// whether the job exists or has completed returns an internal error
+    /// (`-32603`). A reload queued to a live task can still fail after the
+    /// call returns.
     #[method(name = "reloadSettlementTask")]
     async fn reload_settlement_task(&self, job_id: SettlementJobId) -> RpcResult<()>;
 

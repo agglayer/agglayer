@@ -25,6 +25,13 @@ use rstest::rstest;
 use super::*;
 use crate::utils::build_provider;
 
+impl TaskControlHandle {
+    /// Test-only: whether the task's run dropped its command receiver.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.admin_commands.is_closed()
+    }
+}
+
 impl TaskControl {
     /// Test-only: pops the next queued admin command, if any.
     pub(crate) fn try_recv_admin_command(&mut self) -> Option<TaskAdminCommand> {
@@ -2784,10 +2791,10 @@ fn classify_attempt_error_buckets_node_error_responses(
 }
 
 #[test]
-fn classify_attempt_error_buckets_transport_failures_as_rpc() {
-    // A transport-level failure carries no JSON-RPC payload to inspect, so it
-    // is generic RPC trouble.
-    let error = TransportError::Transport(TransportErrorKind::BackendGone);
+fn classify_attempt_error_buckets_http_errors_as_rpc() {
+    // The classifier only reads JSON-RPC error responses, so an HTTP error is
+    // generic RPC trouble.
+    let error = TransportErrorKind::http_error(403, String::new());
     assert_eq!(
         classify_attempt_error(&error),
         SettlementAttemptErrorKind::Rpc
