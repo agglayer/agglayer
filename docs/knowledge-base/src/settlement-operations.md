@@ -53,9 +53,37 @@ An attempt includes `attemptNumber`, `senderWallet`, `nonce`, `txHash`,
 
 A `pending` job with `hasLiveTask: false` has durable state but no registered in-memory task.
 It is wedged and needs `admin_reloadSettlementTask`.
+If that call reports `Failed to reload pending settlement job`, fix the storage error it names, then
+call it again.
+A task that panics reloads itself from storage: it logs
+`Settlement task panicked; reloading it from storage` at error and keeps `hasLiveTask: true`.
+The delay before each reload follows `retry-on-transient-failure`: by default 10s, then ×1.5 on
+each panic up to 120s, plus up to 1s of jitter.
+If that reload fails, it logs `Failed to reload settlement task` and the job has no live task:
+its live certificate waiter can then move the certificate to `InError`.
+Fix the storage error, call `admin_reloadSettlementTask`, then reconcile the certificate as in
+Scenario 3.
+While it waits (`hasLiveTask: true`), `admin_reloadSettlementTask` returns `Unavailable` and an admin edit reports
+`notify-failed`; do not abort for that, since the reload after the wait reads the edit.
+After the `delay` logged with the panic, check the job status and `hasLiveTask` again.
+A task that panics on every reload logs that line again at each wait and never settles.
+Read the logged panic first: a signer or storage failure clears once that dependency is fixed, and
+the next reload recovers with no action.
+`admin_abortSettlementTask` stops it; a live certificate waiter can then move the certificate to
+`InError` (see Scenario 3).
 A completed job normally has no live task, so `hasLiveTask: false` is expected there.
 
 An L1 RPC error never ends a task: L1 reads retry every error until L1 answers.
+Gas estimation and broadcast retry while the node gives no answer: a connection, DNS, TLS or
+timeout failure, HTTP 408, 502, 503 or 504 whatever the body, or a 2xx body that still fails
+to parse as JSON after alloy replaces invalid UTF-8.
+A JSON-RPC error ends them, except the ones alloy retries (rate limits, `header not found`) and
+`-32009` timeouts; so does any other HTTP status but 429.
+A broadcast can keep resending a transaction that was already mined; the task checks the nonce
+again once a send succeeds or returns an error that is not retried.
+Gas estimation runs before the job exists, so there is no task to abort: fix the endpoint.
+A broadcast also stops when its task is aborted.
+The log levels below apply to L1 reads.
 A definite answer from the endpoint (HTTP 4xx other than 408 and 429, or JSON-RPC `-32600`,
 `-32601`, `-32602`) logs at error from the first retry, as
 `L1 endpoint gave a definite error answer, likely misconfigured`.
@@ -317,7 +345,7 @@ The three attempt mutations return this shape:
 |---|---|---|
 | `queued` | A reload command was queued for the live task. This is not a wake-up or promptness guarantee; the task handles it at a later run-loop control check. | Verify the job's subsequent behavior before relying on the edit. Use abort, wait for teardown, then reload when prompt application matters. |
 | `absent` | The edit is durable, but no live task exists. This is expected for a forced edit of a completed job. | For a pending job, call `admin_reloadSettlementTask`, which now respawns dead tasks. For a completed job, make all corrections first, then call `admin_forceRemoveSettlementJobResult`. |
-| `notify-failed` | The edit is durable, but the registered task was cancelled or could not accept the reload command and can act on stale memory. | Call `admin_reloadSettlementTask`; it respawns a dead task. If a live task is wedged, abort it, wait for `hasLiveTask: false`, then reload. |
+| `notify-failed` | The edit is durable, but the registered task was cancelled or could not accept the reload command and can act on stale memory. | Call `admin_reloadSettlementTask`; it respawns a dead task. If it returns `Unavailable`, check the task as in [Scenario 1](#scenario-1-find-and-inspect-a-job). If a live task is wedged, [abort and reload it](#scenario-2-abort-inspect-and-respawn-a-wedged-task). |
 
 `admin_abortSettlementTask`, `admin_reloadSettlementTask`, and
 `admin_forceRemoveSettlementJobResult` return JSON `null` on success.

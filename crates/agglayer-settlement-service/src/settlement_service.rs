@@ -333,14 +333,45 @@ impl<
         let provider = self.provider.clone();
         let store = self.store.clone();
         let wallet_nonce_locks = self.wallet_nonce_locks.clone();
-        let cancellation_token = self.cancellation_token.clone();
         tokio::task::spawn(async move {
             let _task_control_registration = TaskControlRegistrationGuard {
                 job_id,
                 task_controls: task_controls.clone(),
             };
+            let policy = &tx_config.retry_on_transient_failure;
+            let mut panic_delay = policy.initial_interval.min(policy.max_interval);
             loop {
-                match task.run().await {
+                // Each reload derives its token from this one, so an abort of
+                // any earlier run, even one racing the reload, still stops it.
+                let run_token = task.cancellation_token().clone();
+                // Run in a task of its own, so a panic ends only this run. The
+                // in-memory state is then suspect: reload it from storage, as
+                // `admin_reloadSettlementTask` does. The delay before the
+                // reload follows the transient retry policy.
+                let run_result = match tokio::task::spawn(async move { task.run().await }).await {
+                    Ok(run_result) => run_result,
+                    Err(error) if error.is_cancelled() => SettlementTaskRunResult::Cancelled,
+                    Err(error) => {
+                        let delay =
+                            panic_delay.saturating_add(crate::utils::random_jitter(policy.jitter));
+                        error!(
+                            ?error,
+                            ?job_id,
+                            ?delay,
+                            "Settlement task panicked; reloading it from storage"
+                        );
+                        panic_delay = policy
+                            .interval_multiplier_factor
+                            .saturating_mul_duration(panic_delay)
+                            .min(policy.max_interval);
+                        tokio::select! {
+                            biased;
+                            _ = run_token.cancelled() => SettlementTaskRunResult::Cancelled,
+                            _ = tokio::time::sleep(delay) => SettlementTaskRunResult::ReloadAndRestart,
+                        }
+                    }
+                };
+                match run_result {
                     SettlementTaskRunResult::Completed(result) => {
                         if let Err(error) = result_sender.send(Some(result)) {
                             error!(
@@ -359,7 +390,7 @@ impl<
                     SettlementTaskRunResult::ReloadAndRestart => {
                         info!(?job_id, "Reloading and restarting settlement task");
                         let (task_control_handle, task_control) =
-                            TaskControlHandle::new(&cancellation_token);
+                            TaskControlHandle::new(&run_token);
                         task_controls
                             .lock()
                             .expect("settlement task_controls lock poisoned")
@@ -488,8 +519,9 @@ impl<
     /// Whether an in-memory task is currently registered for `job_id`.
     ///
     /// Advisory: the answer can be stale by the time the caller acts on it.
-    /// Task teardown removes the registration even when a task panics, so
-    /// `false` reliably means that no task is registered.
+    /// The registration lives as long as the task's run loop, including the
+    /// wait after a run panics, and its teardown always removes it, so `false`
+    /// reliably means that no task is registered.
     pub fn has_live_task(&self, job_id: SettlementJobId) -> bool {
         self.task_controls
             .lock()
@@ -534,16 +566,16 @@ impl<
                             .wrap_err(RpcErrorCode::Unavailable));
                     }
                     Err(error @ mpsc::error::TrySendError::Closed(_)) => {
-                        // The receiver can close just before the task's
-                        // teardown guard deregisters
-                        // this handle. Respawning in that window
-                        // would let the old teardown remove the fresh task's
-                        // registrations, so leave cleanup to the guard and ask
-                        // the operator to retry.
+                        // The receiver closes while a panicked run waits to
+                        // be reloaded, and just before the task's teardown
+                        // guard deregisters this handle. Respawning in that
+                        // window would let the old teardown remove the fresh
+                        // task's registrations, so leave cleanup to the guard
+                        // and ask the operator to retry.
                         return Err(eyre::Report::new(error)
                             .wrap_err(format!(
                                 "Failed to forward admin command to settlement task {job_id}: \
-                                 task teardown in progress; retry"
+                                 task restarting or tearing down; retry"
                             ))
                             .wrap_err(RpcErrorCode::Unavailable));
                     }
@@ -556,7 +588,8 @@ impl<
             return Err(classification);
         }
 
-        // A panicked task can leave its closed receiver in the watcher map.
+        // A task whose run loop died can leave its closed receiver in the
+        // watcher map.
         // No replacement registration is created until loading succeeds, so
         // clearing it here also leaves a load failure with no stale control or
         // watcher for this job.

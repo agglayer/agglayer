@@ -167,6 +167,7 @@ impl TxRetryPolicy {
 #[serde(rename_all = "kebab-case")]
 pub struct SettlementTransactionConfig {
     /// Retry policy for the transaction when there is a transient failure.
+    /// The reload of a panicked settlement task also follows it.
     #[serde(default = "TxRetryPolicy::default_on_transient_failure")]
     #[serde_as(as = "TransientRetryPolicy")]
     pub retry_on_transient_failure: TxRetryPolicy,
