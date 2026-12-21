@@ -6,6 +6,7 @@ use alloy::{
     network::{ReceiptResponse, TransactionResponse as _},
     primitives::{Address, Bytes},
     providers::Provider,
+    rpc::types::Transaction,
     transports::{
         layers::{RateLimitRetryPolicy, RetryPolicy},
         TransportError, TransportResult,
@@ -335,29 +336,35 @@ pub(crate) async fn tx_hash_on_l1_for_nonce(
     wallet: Address,
     nonce: Nonce,
 ) -> TransportResult<Option<SettlementTxHash>> {
-    let tx = match provider
+    Ok(tx_on_l1_for_nonce(provider, wallet, nonce)
+        .await?
+        .filter(|tx| tx.block_number().is_some())
+        .map(|tx| SettlementTxHash::from(tx.tx_hash())))
+}
+
+/// Returns the transaction L1 knows for the given wallet and nonce, mined or
+/// still in the mempool, or `None` if there is none.
+pub(crate) async fn tx_on_l1_for_nonce(
+    provider: &impl Provider,
+    wallet: Address,
+    nonce: Nonce,
+) -> TransportResult<Option<Transaction>> {
+    match provider
         .get_transaction_by_sender_nonce(wallet, nonce.0)
         .await
     {
-        Ok(Some(tx)) => tx,
-        Ok(None) => return Ok(None),
         // Tenderly Gateway (the L1 RPC of current deployments) answers
         // `-32001 "not found"` instead of the `null` other nodes return when
         // no transaction matches the sender and nonce. Only this exact
-        // dialect maps to `None`; any other error response is returned, so
-        // callers retry it with a warning rather than read it as "not
-        // included yet".
+        // dialect maps to `None`; any other error response is returned to
+        // the caller rather than read as "no transaction".
         Err(TransportError::ErrorResp(error))
             if error.code == -32001 && error.message == "not found" =>
         {
-            return Ok(None);
+            Ok(None)
         }
-        Err(error) => return Err(error),
-    };
-    Ok(tx
-        .block_number()
-        .is_some()
-        .then(|| SettlementTxHash::from(tx.tx_hash())))
+        result => result,
+    }
 }
 
 /// Builds the [`ContractCallResult`] for a mined transaction receipt, or

@@ -1,4 +1,5 @@
 use agglayer_contracts::L1RpcError;
+use agglayer_sp1::ProofMode;
 use agglayer_types::{
     aggchain_proof::AggchainProofPublicValues, bincode, CertificateId, CertificateStatusError,
     Digest, Height, NetworkId,
@@ -59,6 +60,21 @@ pub enum CertificationError {
         sp1_zkvm_execution: Box<PessimisticProofOutput>,
     },
 
+    /// The public values of the proof from the prover differ from the ones of
+    /// the local execution.
+    #[error(
+        "Mismatch on the PP public values between local execution and the proof from the prover. \
+         local execution: {local_execution:?}. prover: {prover:?}"
+    )]
+    MismatchProverPublicValues {
+        local_execution: Box<PessimisticProofOutput>,
+        prover: Box<PessimisticProofOutput>,
+    },
+
+    /// The prover returned another proof mode than the requested one.
+    #[error("Prover returned a {got:?} proof instead of a {expected:?} proof")]
+    UnexpectedProofMode { expected: ProofMode, got: ProofMode },
+
     #[error("Type error: {source}")]
     Types { source: agglayer_types::Error },
 
@@ -67,6 +83,9 @@ pub enum CertificationError {
 
     #[error("Deserialize error")]
     Deserialize { source: bincode::Error },
+
+    #[error("Failed to decode the public values of the proof from the prover")]
+    DeserializeProverPublicValues { source: bincode::Error },
 
     #[error("Internal error: {0}")]
     InternalError(String),
@@ -148,6 +167,15 @@ impl From<CertificationError> for CertificateStatusError {
             }
             CertificationError::ProofVerificationFailed { source } => {
                 CertificateStatusError::ProofVerificationFailed(source)
+            }
+            CertificationError::MismatchProverPublicValues { .. }
+            | CertificationError::DeserializeProverPublicValues { .. } => {
+                CertificateStatusError::ProofVerificationFailed(
+                    ProofVerificationError::InvalidPublicValues,
+                )
+            }
+            error @ CertificationError::UnexpectedProofMode { .. } => {
+                CertificateStatusError::CertificationError(error.to_string())
             }
             CertificationError::L1InfoRootNotFound(_certificate_id, l1_leaf_count) => {
                 CertificateStatusError::L1InfoRootNotFound(l1_leaf_count)
