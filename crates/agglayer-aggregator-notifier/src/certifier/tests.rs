@@ -1,11 +1,15 @@
 use std::{sync::Arc, time::Duration};
 
-use agglayer_certificate_orchestrator::Certifier;
+use agglayer_certificate_orchestrator::{CertificationError, Certifier};
 use agglayer_config::Config;
 use agglayer_contracts::L1RpcError;
 use agglayer_primitives::vkey_hash::VKeyHash;
+use agglayer_sp1::ProofMode;
 use agglayer_storage::tests::{mocks::MockPendingStore, TempDBDir};
-use agglayer_types::{Address, Height, LocalNetworkStateData, NetworkId, SettlementTxHash};
+use agglayer_types::{
+    Address, CertificateStatusError, Digest, Height, LocalNetworkStateData, NetworkId, Proof,
+    SettlementTxHash,
+};
 use alloy::{
     network::Ethereum,
     primitives::{Bytes, TxHash},
@@ -13,7 +17,8 @@ use alloy::{
 };
 use fail::FailScenario;
 use mockall::predicate::{always, eq};
-use pessimistic_proof_test_suite::forest::Forest;
+use pessimistic_proof::{error::ProofVerificationError, PessimisticProofOutput};
+use pessimistic_proof_test_suite::{forest::Forest, settlement_proof_with_root};
 use prover_config::{MockProverConfig, ProverType};
 use prover_executor::sp1_blocking;
 use serial_test::serial;
@@ -253,6 +258,44 @@ async fn prover_timeout() {
     assert!(result.is_err());
 
     scenario.teardown();
+}
+
+#[test]
+fn check_proof_matches_local_execution() {
+    let check = CertifierClient::<MockPendingStore, MockL1Rpc>::check_proof_matches_local_execution;
+    let Proof::SP1(proof) = settlement_proof_with_root(Digest::ZERO);
+    let local_execution: PessimisticProofOutput = PessimisticProofOutput::bincode_codec()
+        .deserialize(proof.public_values.as_slice())
+        .unwrap();
+
+    check(&proof, ProofMode::Plonk, local_execution.clone()).unwrap();
+
+    let mut other = local_execution.clone();
+    other.origin_network = NetworkId::new(2);
+    let error = check(&proof, ProofMode::Plonk, other).unwrap_err();
+    assert!(matches!(
+        error,
+        CertificationError::MismatchProverPublicValues { .. }
+    ));
+    assert_eq!(
+        CertificateStatusError::from(error),
+        CertificateStatusError::ProofVerificationFailed(
+            ProofVerificationError::InvalidPublicValues
+        )
+    );
+
+    let error = check(&proof, ProofMode::Groth16, local_execution).unwrap_err();
+    assert!(matches!(
+        error,
+        CertificationError::UnexpectedProofMode {
+            expected: ProofMode::Groth16,
+            got: ProofMode::Plonk,
+        }
+    ));
+    assert!(matches!(
+        CertificateStatusError::from(error),
+        CertificateStatusError::CertificationError(_)
+    ));
 }
 
 mockall::mock! {
