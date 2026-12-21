@@ -26,9 +26,11 @@ plugins:
     opt:
       - no_client
       - no_include
+      - flat_output_dir
 
   - local: protoc-gen-tonic
     out: crates/agglayer-grpc-client/src/generated
     opt:
       - no_server
       - no_include
+      - flat_output_dir
