@@ -107,7 +107,7 @@ pub mod certificate_submission_service_client {
                         format!("Service was not ready: {}", e.into()),
                     )
                 })?;
-            let codec = tonic::codec::ProstCodec::default();
+            let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/agglayer.node.v1.CertificateSubmissionService/SubmitCertificate",
             );
@@ -229,7 +229,7 @@ pub mod configuration_service_client {
                         format!("Service was not ready: {}", e.into()),
                     )
                 })?;
-            let codec = tonic::codec::ProstCodec::default();
+            let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/agglayer.node.v1.ConfigurationService/GetEpochConfiguration",
             );
@@ -351,7 +351,7 @@ pub mod node_state_service_client {
                         format!("Service was not ready: {}", e.into()),
                     )
                 })?;
-            let codec = tonic::codec::ProstCodec::default();
+            let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/agglayer.node.v1.NodeStateService/GetCertificateHeader",
             );
@@ -380,7 +380,7 @@ pub mod node_state_service_client {
                         format!("Service was not ready: {}", e.into()),
                     )
                 })?;
-            let codec = tonic::codec::ProstCodec::default();
+            let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/agglayer.node.v1.NodeStateService/GetLatestCertificateHeader",
             );
@@ -409,7 +409,7 @@ pub mod node_state_service_client {
                         format!("Service was not ready: {}", e.into()),
                     )
                 })?;
-            let codec = tonic::codec::ProstCodec::default();
+            let codec = tonic_prost::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/agglayer.node.v1.NodeStateService/GetNetworkInfo",
             );

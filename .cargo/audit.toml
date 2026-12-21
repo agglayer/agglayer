@@ -76,4 +76,21 @@ ignore = [
     "RUSTSEC-2026-0391",
     "RUSTSEC-2026-0398",
     "RUSTSEC-2026-0403",
+    # https://rustsec.org/advisories/RUSTSEC-2026-0620.html
+    # curve25519-dalek AVX-512 backend gives wrong scalar multiplication
+    # results on attacker-chosen points, fixed only in >= 5.1.0. We use
+    # 4.1.3, pulled solely by sp1-curves (via sp1-core-executor); even the
+    # latest sp1-curves (6.10.0) requires ^4.1.3, and 4.x has no patched
+    # release.
+    # Not exploitable here:
+    # - In 4.1.3 the AVX-512 backend is compiled only on a nightly rustc
+    #   (build.rs sets `cfg(nightly)`). Release images build on stable, so
+    #   the backend does not exist in shipped binaries. Only the nightly
+    #   coverage job compiles it, and it runs on test inputs only.
+    # - Upstream confirms the vector backends run only in scalar
+    #   multiplication. sp1-curves only decompresses, adds and doubles
+    #   Edwards points with dalek, in the SP1 executor on the host. Our
+    #   guest programs and proof verification never use dalek.
+    # Drop this entry once sp1-curves moves to curve25519-dalek >= 5.1.0.
+    "RUSTSEC-2026-0620",
 ]
