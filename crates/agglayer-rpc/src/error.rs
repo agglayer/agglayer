@@ -17,10 +17,13 @@ pub enum CertificateRetrievalError {
 #[derive(Debug, thiserror::Error)]
 pub enum CertificateSubmissionError {
     #[error(transparent)]
-    Storage(#[from] StorageError),
+    Storage(StorageError),
 
     #[error("Failed to send the certificate to the orchestrator")]
     OrchestratorNotResponsive,
+
+    #[error("Network {network_id} is disabled")]
+    NetworkDisabled { network_id: NetworkId },
 
     #[error("Failed to validate certificate signature: {0}")]
     SignatureError(#[source] SignatureVerificationError),
@@ -37,10 +40,19 @@ pub enum CertificateSubmissionError {
     },
 }
 
+impl From<StorageError> for CertificateSubmissionError {
+    fn from(error: StorageError) -> Self {
+        match error {
+            StorageError::NetworkDisabled { network_id } => Self::NetworkDisabled { network_id },
+            error => Self::Storage(error),
+        }
+    }
+}
+
 impl From<eyre::Error> for CertificateSubmissionError {
     fn from(error: eyre::Error) -> Self {
         agglayer_errors::match_err!(error,
-            type<StorageError>(error) => Self::Storage(error),
+            type<StorageError>(error) => error.into(),
             else(error) => Self::Storage(StorageError::Unexpected(format!("{error:?}"))),
         )
     }

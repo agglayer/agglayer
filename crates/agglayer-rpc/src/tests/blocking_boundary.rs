@@ -193,6 +193,10 @@ async fn dropped_send_certificate_still_notifies_orchestrator() {
         .returning(|_, _| Ok(None));
     let mut state_store = MockStateStore::new();
     state_store
+        .expect_is_network_disabled()
+        .once()
+        .returning(|_| Ok(false));
+    state_store
         .expect_get_certificate_header_by_cursor()
         .once()
         .returning(|_, _| Ok(None));
@@ -284,4 +288,57 @@ async fn dropped_send_certificate_still_notifies_orchestrator() {
         .expect("the orchestrator notification should arrive after persistence")
         .expect("the notification permit should outlive the cancelled caller");
     assert_eq!(notification, (network_id, Height::ZERO, certificate_id));
+}
+
+#[tokio::test]
+async fn send_certificate_rejects_disabled_network_before_other_checks() {
+    let network_id = NetworkId::new(1);
+    // Any other store call, and any L1 call (no proof signer is configured),
+    // panics.
+    let mut state_store = MockStateStore::new();
+    state_store
+        .expect_is_network_disabled()
+        .once()
+        .with(mockall::predicate::eq(network_id))
+        .returning(|_| Ok(true));
+
+    let (certificate_sender, mut certificate_receiver) = tokio::sync::mpsc::channel(1);
+    let service = crate::AgglayerService::new(
+        certificate_sender,
+        Arc::new(MockPendingStore::new()),
+        Arc::new(state_store),
+        Arc::new(MockDebugStore::new()),
+        Arc::new(Config::default()),
+        Arc::new(StubL1Rpc),
+    );
+
+    let error = service
+        .send_certificate(Certificate::new_for_test_v5(network_id, Height::ZERO))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        crate::CertificateSubmissionError::NetworkDisabled { network_id: id } if id == network_id
+    ));
+    assert_eq!(
+        certificate_receiver.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    );
+}
+
+#[test]
+fn storage_rejection_of_a_disabled_network_keeps_its_error() {
+    let network_id = NetworkId::new(1);
+    let storage_error = || agglayer_storage::error::Error::NetworkDisabled { network_id };
+
+    for error in [
+        crate::CertificateSubmissionError::from(storage_error()),
+        crate::CertificateSubmissionError::from(eyre::Report::from(storage_error())),
+    ] {
+        assert!(matches!(
+            error,
+            crate::CertificateSubmissionError::NetworkDisabled { network_id: id } if id == network_id
+        ));
+    }
 }

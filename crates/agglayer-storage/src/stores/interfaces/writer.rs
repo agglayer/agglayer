@@ -81,7 +81,8 @@ pub struct NetworkSettlement {
 
 pub trait StateWriter: Send + Sync {
     /// Persist a normal submission through the pending and state stores.
-    /// StateStore serializes this sequence through both database writes.
+    /// StateStore serializes this sequence through both database writes and
+    /// rejects a disabled network under the same lock.
     fn submit_pending_certificate<P: PendingCertificateWriter>(
         &self,
         pending: &P,

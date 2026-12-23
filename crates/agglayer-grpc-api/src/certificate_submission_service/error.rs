@@ -29,6 +29,10 @@ impl From<CertificateSubmissionErrorWrapper> for tonic::Status {
                 tonic::Status::internal("Orchestrator not responsive")
             }
 
+            inner @ agglayer_rpc::CertificateSubmissionError::NetworkDisabled { .. } => {
+                tonic::Status::failed_precondition(inner.to_string())
+            }
+
             agglayer_rpc::CertificateSubmissionError::SignatureError(
                 signature_verification_error,
             ) => tonic::Status::with_error_details(

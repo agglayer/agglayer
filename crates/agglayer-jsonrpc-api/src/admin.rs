@@ -211,6 +211,9 @@ pub(crate) trait AdminAgglayer {
 
     #[method(name = "getDisabledNetworks")]
     async fn get_disabled_networks(&self) -> RpcResult<Vec<NetworkId>>;
+    /// Reject `interop_sendCertificate` and gRPC `SubmitCertificate` for this
+    /// network ID until it is enabled again. Certificates already pending, and
+    /// `admin_forcePushPendingCertificate`, are not affected.
     #[method(name = "disableNetwork")]
     async fn disable_network(&self, network_id: NetworkId) -> RpcResult<()>;
     #[method(name = "enableNetwork")]
@@ -1066,6 +1069,7 @@ where
 
     #[instrument(skip(self))]
     async fn disable_network(&self, network_id: NetworkId) -> RpcResult<()> {
+        warn!("(ADMIN) Disabling network {network_id}");
         self.state
             .disable_network_async(network_id, agglayer_types::network_info::DisabledBy::Admin)
             .await
@@ -1077,6 +1081,7 @@ where
 
     #[instrument(skip(self))]
     async fn enable_network(&self, network_id: NetworkId) -> RpcResult<()> {
+        warn!("(ADMIN) Enabling network {network_id}");
         self.state
             .enable_network_async(network_id)
             .await

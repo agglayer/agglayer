@@ -8,7 +8,7 @@ use agglayer_storage::{
 };
 use agglayer_types::{
     Certificate, CertificateHeader, CertificateId, CertificateStatus, Digest, Height, Metadata,
-    NetworkId, SettlementTxHash,
+    NetworkId, RpcErrorCode, SettlementTxHash,
 };
 use jsonrpsee::{
     core::{client::ClientT, ClientError},
@@ -82,6 +82,63 @@ async fn send_certificate_method_requires_known_signer() {
         .await;
 
     assert!(send_request.is_err());
+}
+
+#[test_log::test(tokio::test)]
+async fn send_certificate_rejects_disabled_network_until_enabled() {
+    let mut context = TestContext::new_with_config(TestContext::get_default_config()).await;
+    let certificate = Certificate::new_for_test_v5(1.into(), Height::ZERO);
+
+    let () = context
+        .admin_client
+        .request("admin_disableNetwork", rpc_params![1])
+        .await
+        .unwrap();
+    let res: Result<CertificateId, _> = context
+        .api_client
+        .request("interop_sendCertificate", rpc_params![&certificate])
+        .await;
+
+    let error = res.unwrap_err();
+    let ClientError::Call(error) = error else {
+        panic!("expected a call error, got: {error}");
+    };
+    assert_eq!(error.code(), RpcErrorCode::SendCertificate.code());
+    assert_eq!(
+        error.message(),
+        "Cannot send certificate: Network 1 is disabled"
+    );
+    assert_eq!(
+        context.certificate_receiver.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    );
+
+    let other_cert_id: CertificateId = context
+        .api_client
+        .request(
+            "interop_sendCertificate",
+            rpc_params![Certificate::new_for_test_v5(2.into(), Height::ZERO)],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        context.certificate_receiver.try_recv().unwrap().2,
+        other_cert_id
+    );
+
+    let () = context
+        .admin_client
+        .request("admin_enableNetwork", rpc_params![1])
+        .await
+        .unwrap();
+    let cert_id: CertificateId = context
+        .api_client
+        .request("interop_sendCertificate", rpc_params![certificate])
+        .await
+        .unwrap();
+
+    assert_eq!(context.certificate_receiver.try_recv().unwrap().2, cert_id);
 }
 
 #[test_log::test(tokio::test)]
