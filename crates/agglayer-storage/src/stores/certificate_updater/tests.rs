@@ -450,3 +450,81 @@ fn normal_submissions_serialize_both_database_writes() {
         Some((next_id, Height::new(1)))
     );
 }
+
+#[test]
+fn submission_to_a_disabled_network_is_rejected_before_writes() {
+    let (_tmp, pending, state) = stores();
+    let network_id = NetworkId::new(1);
+    let certificate = Certificate::new_for_test(network_id, Height::ZERO);
+    state
+        .disable_network(&network_id, agglayer_types::network_info::DisabledBy::Admin)
+        .unwrap();
+
+    let error = state
+        .submit_pending_certificate(&pending, &certificate)
+        .unwrap_err();
+
+    assert!(matches!(
+        error.downcast_ref::<Error>(),
+        Some(Error::NetworkDisabled { network_id: id }) if *id == network_id
+    ));
+    assert!(pending
+        .get_certificate(network_id, Height::ZERO)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        state.get_latest_pending_certificate_id(network_id).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn disabling_a_network_waits_for_an_in_flight_submission() {
+    use std::{sync::mpsc, time::Duration};
+
+    let (_tmp, pending, state) = stores();
+    let state = Arc::new(state);
+    let network_id = NetworkId::new(1);
+    let certificate = Certificate::new_for_test(network_id, Height::ZERO);
+    let certificate_id = certificate.hash();
+    let (written, written_rx) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    let mut paused_pending = MockPendingStore::new();
+    paused_pending
+        .expect_insert_pending_certificate()
+        .once()
+        .return_once(move |network, height, certificate| {
+            pending.insert_pending_certificate(network, height, certificate)?;
+            written.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(())
+        });
+    let writer_state = state.clone();
+    let writer = std::thread::spawn(move || {
+        writer_state.submit_pending_certificate(&paused_pending, &certificate)
+    });
+    written_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let (started, started_rx) = mpsc::channel();
+    let (disabled, disabled_rx) = mpsc::channel();
+    let disabler = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        state
+            .disable_network(&network_id, agglayer_types::network_info::DisabledBy::Admin)
+            .unwrap();
+        disabled.send(()).unwrap();
+        assert!(state.is_network_disabled(&network_id).unwrap());
+        state.get_latest_pending_certificate_id(network_id).unwrap()
+    });
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let disabled_mid_submission = disabled_rx.recv_timeout(Duration::from_millis(50));
+    release.send(()).unwrap();
+    writer.join().unwrap().unwrap();
+    let published = disabler.join().unwrap();
+
+    assert!(matches!(
+        disabled_mid_submission,
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    assert_eq!(published, Some(certificate_id));
+}

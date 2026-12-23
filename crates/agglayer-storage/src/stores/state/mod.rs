@@ -219,6 +219,10 @@ impl StateWriter for StateStore {
         certificate: &Certificate,
     ) -> eyre::Result<()> {
         let _submission = self.submission.lock();
+        let network_id = certificate.network_id;
+        if self.is_network_disabled(&network_id)? {
+            return Err(Error::NetworkDisabled { network_id }.into());
+        }
         super::certificate_updater::submit(pending, self, certificate, &CertificateStatus::Pending)
     }
 
@@ -299,6 +303,9 @@ impl StateWriter for StateStore {
         network_id: &NetworkId,
         disabled_by: agglayer_types::network_info::DisabledBy,
     ) -> Result<(), Error> {
+        // Hold the same lock as `submit_pending_certificate`, so disabling
+        // cannot land between its flag check and its pending writes.
+        let _submission = self.submission.lock();
         Ok(self
             .db
             .put::<crate::columns::disabled_networks::DisabledNetworksColumn>(

@@ -138,11 +138,14 @@ The writers keep both up to date for an operational bake period,
 after which a schema migration can drop the legacy indexes.
 Submission
 and explicit pending/proven overrides write both representations through the [shared certificate updater][certificate-updater].
-The state store serializes normal submissions through the height check and both database writes.
+The state store serializes normal submissions through the disabled-network check,
+the height check and both database writes.
 One storage-owned submission mutex covers this short sequence across networks;
 L1 requests, initial replacement validation, debug writes, and orchestrator notifications run outside it.
 The existing height check remains inside the pending write.
-Admin operations require exclusive operational access and do not take the submission mutex.
+Disabling a network sets its flag under the same mutex.
+While the flag is set, no normal submission for that network can become pending.
+Admin certificate repairs bypass the submission mutex and require exclusive operational access.
 Proof completion uses the sequential network task and a storage async adapter,
 without a submission lock.
 Changing an arbitrary header's status to `Proven` does not advance the proven pointer.

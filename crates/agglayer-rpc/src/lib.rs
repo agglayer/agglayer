@@ -13,7 +13,7 @@ use agglayer_types::{
     NetworkInfo, NetworkStatus,
 };
 use agglayer_utils::task::spawn_blocking_in_current_span;
-use error::SignatureVerificationError;
+use error::{SignatureVerificationError, StorageError};
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, instrument, warn};
 
@@ -637,6 +637,18 @@ where
             %hash,
             "Received certificate {hash} for rollup {} at height {}", certificate.network_id.to_u32(), certificate.height
         );
+
+        let network_id = certificate.network_id;
+        let state = self.state.clone();
+        let network_is_disabled =
+            spawn_blocking_in_current_span(move || state.is_network_disabled(&network_id))
+                .await
+                .expect("disabled network read task panicked")?;
+        if network_is_disabled {
+            warn!("Rejecting certificate {hash}: network {network_id} is disabled");
+            return Err(CertificateSubmissionError::NetworkDisabled { network_id });
+        }
+
         self.validate_pre_existing_certificate(&certificate).await?;
 
         // Verify the certificate signature
@@ -671,7 +683,12 @@ where
         spawn_blocking_in_current_span(move || {
             state
                 .submit_pending_certificate(pending_store.as_ref(), &certificate)
-                .inspect_err(|error| error!(?error, "Failed to persist pending certificate"))?;
+                .inspect_err(|error| match error.downcast_ref::<StorageError>() {
+                    Some(StorageError::NetworkDisabled { network_id }) => {
+                        warn!("Rejecting certificate {hash}: network {network_id} is disabled")
+                    }
+                    _ => error!(?error, "Failed to persist pending certificate"),
+                })?;
             debug_store
                 .add_certificate(&certificate)
                 .inspect_err(|e| error!("Failed to insert certificate into debug store: {e}"))?;
