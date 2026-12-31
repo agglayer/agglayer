@@ -48,6 +48,23 @@ fn succinct_cluster_config_round_trips() -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
+#[rstest::rstest]
+#[case::metadata("metadata-db-path")]
+#[case::pending("pending-db-path")]
+#[case::state("state-db-path")]
+#[case::epochs("epochs-db-path")]
+#[case::debug("debug-db-path")]
+fn custom_storage_path_round_trips(#[case] key: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let config: Config = toml::from_str(&format!(
+        "[storage]\ndb-path = \"/data/agglayer\"\n{key} = \"/ssd/custom\""
+    ))?;
+    assert_eq!(
+        toml::from_str::<Config>(&toml::to_string(&config)?)?,
+        config
+    );
+    Ok(())
+}
+
 #[test]
 fn succinct_cluster_rejects_invalid_entries() {
     for entry in [
