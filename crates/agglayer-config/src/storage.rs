@@ -132,13 +132,16 @@ impl From<StorageConfig> for StorageConfigHelper {
             .expect("Unable to define a base_path for the storage")
             .to_path_buf();
 
+        // Only a path that `db-path` cannot rebuild needs its own key.
+        let custom = |path: PathBuf, name: &str| (path != db_path.join(name)).then_some(path);
+
         Self {
+            metadata_db_path: custom(value.metadata_db_path, METADATA_DB_NAME),
+            pending_db_path: custom(value.pending_db_path, PENDING_DB_NAME),
+            state_db_path: custom(value.state_db_path, STATE_DB_NAME),
+            epochs_db_path: custom(value.epochs_db_path, EPOCHS_DB_PATH),
+            debug_db_path: custom(value.debug_db_path, DEBUG_DB_PATH),
             db_path,
-            metadata_db_path: None,
-            pending_db_path: None,
-            state_db_path: None,
-            epochs_db_path: None,
-            debug_db_path: None,
             backup: value.backup,
         }
     }
